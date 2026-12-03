@@ -19,6 +19,7 @@ struct NeedsYouItem: Identifiable, Equatable {
     enum Kind: String, Equatable {
         case approval
         case question
+        case interrupted
     }
 
     /// The plugin's id for this wait: a new wait in the same chat gets a new one.
@@ -26,6 +27,8 @@ struct NeedsYouItem: Identifiable, Equatable {
     /// The profile whose list named it.
     let profile: String
     let kind: Kind
+    /// The workstream ref for an interrupted work wait. Nil for ordinary waits.
+    let workRef: String?
     /// The ids the chat goes by (its stored id first, then the runtime's).
     let sessionIDs: [String]
     /// The chat's title when the plugin could read it; empty otherwise.
@@ -68,6 +71,7 @@ struct NeedsYouItem: Identifiable, Equatable {
         waitID: String,
         profile: String,
         kind: Kind,
+        workRef: String? = nil,
         sessionIDs: [String],
         title: String = "",
         summary: String = "",
@@ -79,6 +83,7 @@ struct NeedsYouItem: Identifiable, Equatable {
         self.waitID = waitID
         self.profile = profile
         self.kind = kind
+        self.workRef = workRef
         self.sessionIDs = sessionIDs
         self.title = title
         self.summary = summary
@@ -96,13 +101,24 @@ struct NeedsYouItem: Identifiable, Equatable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !ids.isEmpty else { return nil }
+        let workRef: String?
+        if kind == .interrupted {
+            guard ids.count == 1,
+                  let ref = host["work_ref"] as? String, !ref.isEmpty else { return nil }
+            workRef = ref
+        } else {
+            workRef = nil
+        }
         let at = (host["at"] as? NSNumber)?.doubleValue
         self.init(
             waitID: waitID,
             profile: profile,
             kind: kind,
+            workRef: workRef,
             sessionIDs: ids,
-            title: (host["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            title: kind == .interrupted
+                ? (host["title"] as? String ?? "")
+                : (host["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             summary: (host["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             questions: (host["questions"] as? NSNumber)?.intValue ?? 0,
             // A host that sends no time: one fixed date, so the row neither
@@ -162,6 +178,7 @@ struct NeedsYouItem: Identifiable, Equatable {
         case .approval: return AppLocalization.string("Approval needed")
         case .question where questions > 1: return AppLocalization.string("\(Int(questions)) questions", table: .chat)
         case .question: return AppLocalization.string("Question")
+        case .interrupted: return AppLocalization.string("Interrupted")
         }
     }
 
@@ -172,6 +189,7 @@ struct NeedsYouItem: Identifiable, Equatable {
         switch kind {
         case .approval: return ApprovalDisplayText.revealingHidden(HermesApprovalText.description(summary))
         case .question: return ApprovalDisplayText.revealingHidden(summary)
+        case .interrupted: return ""
         }
     }
 }

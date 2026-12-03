@@ -664,6 +664,7 @@ final class BotWorkstreamsClient {
 
     enum Failure: Error {
         case malformed
+        case server(String)
     }
 
     private let profile: String
@@ -755,6 +756,22 @@ final class BotWorkstreamsClient {
         if let requestID { body["request_id"] = requestID }
         let response = try await request(path, "POST", body)
         guard response["ok"] as? Bool == true else { throw Failure.malformed }
+        return (response["work"] as? [String: Any]).flatMap(BotWorkItem.init(row:))
+    }
+
+    /// Continues a workstream listed as interrupted in Needs you. This is the
+    /// same action route as the Work panel's Continue, with the interruption
+    /// id kept separate from the work ref.
+    @MainActor
+    func continueInterrupted(ref: String, interruptionID: String) async throws -> BotWorkItem? {
+        guard let encoded = DashboardPath.encodedQueryComponent(ref), !interruptionID.isEmpty else {
+            throw Failure.malformed
+        }
+        let path = DashboardPath.withProfile("\(Self.path)/\(encoded)/continue", profile: profile, parameter: parameter)
+        let response = try await request(path, "POST", ["interruption_id": interruptionID])
+        guard response["ok"] as? Bool == true else {
+            throw Failure.server((response["error"] as? String) ?? (response["detail"] as? String) ?? "")
+        }
         return (response["work"] as? [String: Any]).flatMap(BotWorkItem.init(row:))
     }
 

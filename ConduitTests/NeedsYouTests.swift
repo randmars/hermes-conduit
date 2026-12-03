@@ -30,6 +30,26 @@ extension ChatOnScreenTests {
         XCTAssertNil(NeedsYouItem(host: ["id": "x", "kind": "other", "session_ids": ["s"]], profile: "atlas"))
     }
 
+    func testNeedsYouDecodesAnInterruptedWorkWaitWithoutChangingItsTitle() throws {
+        let rawTitle = "  Keep   this title exactly  "
+        let data = try XCTUnwrap("""
+        {"id":"interrupt-1","kind":"interrupted","title":"  Keep   this title exactly  ","at":1800000123.0,"work_ref":"W7","session_ids":["canonical-chat"]}
+        """.data(using: .utf8))
+        let row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let item = try XCTUnwrap(NeedsYouItem(host: row, profile: "atlas"))
+        XCTAssertEqual(item.kind, .interrupted)
+        XCTAssertEqual(item.waitID, "interrupt-1")
+        XCTAssertEqual(item.workRef, "W7")
+        XCTAssertEqual(item.title, rawTitle)
+        XCTAssertEqual(item.since, Date(timeIntervalSince1970: 1_800_000_123))
+        XCTAssertEqual(item.sessionIDs, ["canonical-chat"])
+        XCTAssertEqual(item.kindLine, "Interrupted")
+        XCTAssertNil(NeedsYouItem(host: [
+            "id": "interrupt-2", "kind": "interrupted", "title": rawTitle,
+            "work_ref": "W7", "session_ids": ["canonical-chat", "runtime-chat"]
+        ], profile: "atlas"), "interrupted rows require one canonical session id")
+    }
+
     /// Issue 2683: a card drawn from its row answers through the gateway
     /// the list named, else the profile's pairing key, else the gateway the
     /// host reported; and its answer is then sealed, never plaintext.
