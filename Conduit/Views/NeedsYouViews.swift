@@ -198,7 +198,7 @@ struct NeedsYouSheet: View {
                                     .buttonStyle(.borderless) // Two independent buttons in a List row.
                                     if let error = errors[item.id] {
                                         Text(verbatim: error)
-                                            .font(.footnote)
+                                            .scaledFont(.footnote)
                                             .foregroundStyle(.orange)
                                     }
                                 }
