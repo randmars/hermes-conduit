@@ -163,6 +163,8 @@ struct NeedsYouSheet: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: NeedsYouStore
+    @State private var continuing: Set<String> = []
+    @State private var errors: [String: String] = [:]
 
     var body: some View {
         NavigationStack {
@@ -179,24 +181,47 @@ struct NeedsYouSheet: View {
                         .listRowSeparator(.hidden)
                     } else {
                         ForEach(store.everyItem) { item in
-                            Button {
-                                Haptics.selection()
-                                dismiss()
-                                appState.openNeedsYou(item)
-                            } label: {
-                                NeedsYouRow(item: item)
+                            if item.kind == .interrupted {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    NeedsYouRow(item: item)
+                                    HStack(spacing: 10) {
+                                        Button(AppLocalization.string("Continue")) {
+                                            continueInterrupted(item)
+                                        }
+                                        .disabled(continuing.contains(item.id))
+                                        Button(AppLocalization.string("Open chat")) {
+                                            Haptics.selection()
+                                            dismiss()
+                                            appState.openNeedsYou(item)
+                                        }
+                                    }
+                                    .buttonStyle(.borderless) // Two independent buttons in a List row.
+                                    if let error = errors[item.id] {
+                                        Text(verbatim: error)
+                                            .scaledFont(.footnote)
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                            } else {
+                                Button {
+                                    Haptics.selection()
+                                    dismiss()
+                                    appState.openNeedsYou(item)
+                                } label: {
+                                    NeedsYouRow(item: item)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(appState.needsYouOpensViaSwitch(item)
+                                    // Another combined dashboard's: the whole app moves there.
+                                    ? (item.asked != nil
+                                       ? AppLocalization.string("Switches to that dashboard and opens the chat", table: .chat)
+                                       : AppLocalization.string("Switches to that dashboard and opens the chat at its card", table: .chat))
+                                    : item.asked != nil
+                                    ? AppLocalization.string("Opens the chat that asked", table: .chat)
+                                    : item.roomID == nil
+                                    ? AppLocalization.string("Opens the chat at its card", table: .chat)
+                                    : AppLocalization.string("Opens this group chat."))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityHint(appState.needsYouOpensViaSwitch(item)
-                                // Another combined dashboard's: the whole app moves there.
-                                ? (item.asked != nil
-                                   ? AppLocalization.string("Switches to that dashboard and opens the chat", table: .chat)
-                                   : AppLocalization.string("Switches to that dashboard and opens the chat at its card", table: .chat))
-                                : item.asked != nil
-                                ? AppLocalization.string("Opens the chat that asked", table: .chat)
-                                : item.roomID == nil
-                                ? AppLocalization.string("Opens the chat at its card", table: .chat)
-                                : AppLocalization.string("Opens this group chat."))
                         }
                     }
                 }
@@ -211,6 +236,21 @@ struct NeedsYouSheet: View {
         // Fresh while it's up, whichever screen opened it.
         .task { await appState.refreshNeedsYou() }
     }
+
+    private func continueInterrupted(_ item: NeedsYouItem) {
+        guard continuing.insert(item.id).inserted else { return }
+        errors[item.id] = nil
+        Task { @MainActor in
+            defer { continuing.remove(item.id) }
+            do {
+                try await appState.continueInterruptedNeedsYou(item)
+                Haptics.success()
+            } catch {
+                errors[item.id] = AppState.workstreamActRefusal(error)
+                Haptics.warning()
+            }
+        }
+    }
 }
 
 /// One waiting chat: its profile, title, what it waits on and since when,
@@ -220,7 +260,8 @@ struct NeedsYouRow: View {
     let item: NeedsYouItem
 
     static func title(_ item: NeedsYouItem) -> String {
-        item.title.isEmpty ? AppLocalization.string("Untitled chat") : item.title
+        if item.kind == .interrupted { return item.title }
+        return item.title.isEmpty ? AppLocalization.string("Untitled chat") : item.title
     }
 
     /// Whose wait it is: the profile's name here, or on another combined

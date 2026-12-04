@@ -28,6 +28,40 @@ extension BotModeTests {
         ]
     }
 
+    func testInterruptedContinueUsesTheWorkRouteAndInterruptionID() async throws {
+        final class Capture {
+            var path = ""
+            var method = ""
+            var body: [String: Any]?
+        }
+        let capture = Capture()
+        let client = BotWorkstreamsClient(profile: "atlas", parameter: DashboardPath.conduitProfileParameter) { path, method, body in
+            capture.path = path
+            capture.method = method
+            capture.body = body
+            return ["ok": true]
+        }
+
+        _ = try await client.continueInterrupted(ref: "W7", interruptionID: "interrupt-1")
+        XCTAssertEqual(capture.path, "\(BotWorkstreamsClient.path)/W7/continue?\(DashboardPath.conduitProfileParameter)=atlas")
+        XCTAssertEqual(capture.method, "POST")
+        XCTAssertEqual(capture.body?["interruption_id"] as? String, "interrupt-1")
+        XCTAssertEqual(capture.body?.count, 1)
+    }
+
+    func testInterruptedContinueSurfacesARefusal() async {
+        let client = BotWorkstreamsClient(profile: "atlas", parameter: DashboardPath.conduitProfileParameter) { _, _, _ in
+            ["ok": false, "error": "stale interruption"]
+        }
+        do {
+            _ = try await client.continueInterrupted(ref: "W7", interruptionID: "interrupt-1")
+            XCTFail("a refused server response must not report success")
+        } catch {
+            XCTAssertTrue(error is BotWorkstreamsClient.Failure)
+            XCTAssertEqual(AppState.workstreamActRefusal(error), "stale interruption")
+        }
+    }
+
     func testWorkPanelReadsTheBotsWork() throws {
         let snapshot = try XCTUnwrap(BotWorkSnapshot(response: workResponse(), profile: "furina"))
         XCTAssertTrue(snapshot.isOn)

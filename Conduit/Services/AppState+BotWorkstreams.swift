@@ -573,6 +573,7 @@ extension AppState {
             return AppLocalization.string("No answer from this bot's work. Its chat shows whether it went in.")
         }
         if case DashboardTicketBridgeError.http(_, let detail) = error, !detail.isEmpty { return detail }
+        if case BotWorkstreamsClient.Failure.server(let detail) = error, !detail.isEmpty { return detail }
         return AppLocalization.string("Couldn't reach this bot's work. Try again in a moment.")
     }
 
@@ -632,6 +633,26 @@ extension AppState {
         // The refusal shows now; the row is read again behind it.
         Task { await refreshBotWork(profile: profile, afterAction: true) }
         return outcome
+    }
+
+    /// Continues an interrupted workstream from its Needs you row, on the
+    /// row's dashboard and profile. It never opens the chat or uses a
+    /// clarify/ask route.
+    func continueInterruptedNeedsYou(_ item: NeedsYouItem) async throws {
+        guard item.kind == .interrupted, let workRef = item.workRef, !workRef.isEmpty else {
+            throw BotWorkstreamsClient.Failure.malformed
+        }
+        let dashboard = item.dashboardID ?? dashboardIDOnScreen
+        guard let runtime = runtime(for: dashboard) else {
+            throw DashboardTicketBridgeError.notReady
+        }
+        try await actAcrossAwaits(onRuntime: runtime) {
+            _ = try await self.botWorkClient(profile: item.profile).continueInterrupted(
+                ref: workRef,
+                interruptionID: item.waitID
+            )
+        }
+        await refreshNeedsYou()
     }
 
     /// The user's Approve or Decline on a question the Bot Chat asked them
