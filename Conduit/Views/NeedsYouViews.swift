@@ -388,6 +388,19 @@ struct ChatAskedQuestionBar: View {
                     }
                     .disabled(acting || !appState.chatIsConnected)
                 }
+                if question.canReplyText {
+                    BotQuestionReplyField(question: question) { text in
+                        var sent = false
+                        await appState.actOnChatRuntime {
+                            sent = await appState.answerBotQuestion(
+                                question, profile: item.profile,
+                                with: .replyText(text: text, at: question.at)
+                            )
+                        }
+                        return sent
+                    }
+                    .disabled(acting || !appState.chatIsConnected)
+                }
                 if question.canDismiss {
                     BotQuestionDismissButton {
                         Task { await appState.actOnChatRuntime { await appState.answerBotQuestion(question, profile: item.profile, with: .dismiss) } }
