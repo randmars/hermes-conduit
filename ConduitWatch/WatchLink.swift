@@ -81,9 +81,7 @@ final class WatchLink: ObservableObject {
         phoneContext = WatchPhoneContext.decode(session.receivedApplicationContext) ?? phoneContext
         HermesWatchCalls.keepMainProfileNames(phoneContext)
         HermesWatchCalls.keepRingtones(phoneContext)
-        if let defaultsToLocalLive = phoneContext?.defaultLocalLive {
-            WatchVoiceCall.shared.applyHostDefaultLocalLive(defaultsToLocalLive)
-        }
+        applyHostDefaultFromPhoneContext(phoneContext)
         WatchCallLog.shared.note("linkActivated", ["reachable": session.isReachable, "companionInstalled": session.isCompanionAppInstalled])
         // Lines that waited for the link, some from a previous run.
         WatchCallLog.shared.sendBatch()
@@ -94,8 +92,18 @@ final class WatchLink: ObservableObject {
         phoneContext = context
         HermesWatchCalls.keepMainProfileNames(context)
         HermesWatchCalls.keepRingtones(context)
+        applyHostDefaultFromPhoneContext(context)
+    }
+
+    /// Host default when the iPhone sent one; otherwise settle the Watch's
+    /// cold-start wait so an older phone (or a context without the field)
+    /// still unblocks start-on-open.
+    private func applyHostDefaultFromPhoneContext(_ context: WatchPhoneContext?) {
+        guard let context else { return }
         if let defaultsToLocalLive = context.defaultLocalLive {
             WatchVoiceCall.shared.applyHostDefaultLocalLive(defaultsToLocalLive)
+        } else {
+            WatchVoiceCall.shared.phoneHostDefaultContextSettled()
         }
     }
 

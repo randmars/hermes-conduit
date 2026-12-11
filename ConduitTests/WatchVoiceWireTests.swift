@@ -1413,4 +1413,88 @@ extension HermesVoiceGatewayTimeoutTests {
         XCTAssertEqual(old.runningJobs, 1)
     }
 
+    // MARK: Watch cold-start Local Live host default
+
+    /// First launch with no pick and no remembered host default must not
+    /// open capture until the iPhone's context arrives; explicit picks and
+    /// a prior host default do not wait; older phones and a silent phone
+    /// fall back after the wait.
+    func testWatchColdStartWaitsForHostDefaultBeforeCapture() {
+        XCTAssertTrue(
+            WatchHostDefaultStart.shouldWaitBeforeCapture(
+                userChoseEngine: false,
+                hostDefaultKnown: false,
+                phoneContextSettled: false,
+                waitExpired: false
+            ),
+            "First launch waits for the iPhone before start-on-open"
+        )
+        XCTAssertFalse(
+            WatchHostDefaultStart.shouldWaitBeforeCapture(
+                userChoseEngine: true,
+                hostDefaultKnown: false,
+                phoneContextSettled: false,
+                waitExpired: false
+            ),
+            "An explicit engine pick starts at once"
+        )
+        XCTAssertFalse(
+            WatchHostDefaultStart.shouldWaitBeforeCapture(
+                userChoseEngine: false,
+                hostDefaultKnown: true,
+                phoneContextSettled: false,
+                waitExpired: false
+            ),
+            "A remembered host default from a prior launch starts at once"
+        )
+        XCTAssertTrue(
+            WatchHostDefaultStart.phoneContextSettlesWait(contextPresent: true),
+            "Any phone context ends the wait"
+        )
+        XCTAssertFalse(
+            WatchHostDefaultStart.phoneContextSettlesWait(contextPresent: false),
+            "No context yet keeps the wait open"
+        )
+        XCTAssertFalse(
+            WatchHostDefaultStart.shouldWaitBeforeCapture(
+                userChoseEngine: false,
+                hostDefaultKnown: false,
+                phoneContextSettled: true,
+                waitExpired: false
+            ),
+            "An older iPhone's context (no defaultLocalLive) ends the wait"
+        )
+        XCTAssertFalse(
+            WatchHostDefaultStart.shouldWaitBeforeCapture(
+                userChoseEngine: false,
+                hostDefaultKnown: false,
+                phoneContextSettled: false,
+                waitExpired: true
+            ),
+            "A silent phone falls back when the wait expires"
+        )
+        XCTAssertEqual(WatchHostDefaultStart.engineRawValue(defaultsToLocalLive: true), "localLive")
+        XCTAssertEqual(WatchHostDefaultStart.engineRawValue(defaultsToLocalLive: false), "geminiLive")
+        XCTAssertEqual(WatchHostDefaultStart.phoneContextWait, 3, accuracy: 0.001)
+    }
+
+    /// The iPhone shares host `voice.local_live.default`; an older context
+    /// without the field still decodes and leaves it nil.
+    func testWatchPhoneContextCarriesHostDefaultLocalLive() throws {
+        let on = WatchPhoneContext(callsRing: true, defaultLocalLive: true)
+        XCTAssertEqual(WatchPhoneContext.decode(on.encoded())?.defaultLocalLive, true)
+        let off = WatchPhoneContext(callsRing: true, defaultLocalLive: false)
+        XCTAssertEqual(WatchPhoneContext.decode(off.encoded())?.defaultLocalLive, false)
+        let older = try JSONEncoder().encode(WatchPhoneContext(voices: [:], callsRing: true))
+        XCTAssertNil(
+            WatchPhoneContext.decode([WatchPhoneContext.key: older])?.defaultLocalLive,
+            "An older iPhone app names no host default"
+        )
+        XCTAssertTrue(
+            WatchHostDefaultStart.phoneContextSettlesWait(
+                contextPresent: WatchPhoneContext.decode([WatchPhoneContext.key: older]) != nil
+            )
+        )
+    }
+
 }
