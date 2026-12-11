@@ -92,6 +92,10 @@ struct WatchPhoneContext: Codable, Equatable {
     /// iPhone app.
     var ringtone: String? = nil
     var botRingtones: [String: String]? = nil
+    /// Host `voice.local_live.default`: the Watch starts on Local Live when
+    /// the user has not picked an engine yet. Nil from an older iPhone app
+    /// (keep Gemini Live as before).
+    var defaultLocalLive: Bool? = nil
 
     /// What the Watch's Settings show for the notifications it mirrors.
     enum NotificationsEncryption: String {

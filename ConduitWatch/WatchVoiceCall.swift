@@ -52,6 +52,10 @@ enum WatchVoiceEngine: String, CaseIterable, Identifiable {
     case localLive
 
     static let storageKey = "watchVoice.engine"
+    /// Set once the user picks an engine on the Watch (Settings or home).
+    /// Missing means the host's default-to-Local-Live may still apply.
+    static let chosenKey = "watchVoice.engineChosen"
+    static let hostDefaultKey = "watchVoice.hostDefaultLocalLive"
 
     var id: String { rawValue }
 
@@ -124,13 +128,20 @@ final class WatchVoiceCall: ObservableObject {
     }
 
     @Published var engine: WatchVoiceEngine {
-        didSet { UserDefaults.standard.set(engine.rawValue, forKey: WatchVoiceEngine.storageKey) }
+        didSet {
+            guard !applyingHostDefault else { return }
+            UserDefaults.standard.set(engine.rawValue, forKey: WatchVoiceEngine.storageKey)
+            UserDefaults.standard.set(true, forKey: WatchVoiceEngine.chosenKey)
+        }
     }
     /// Opening Conduit starts a call, with no tap on the orb.
     @Published var startsOnOpen: Bool {
         didSet { UserDefaults.standard.set(startsOnOpen, forKey: Self.startsOnOpenKey) }
     }
     static let startsOnOpenKey = "watchStartsCallOnOpen"
+    /// Applying the host's default-to-Local-Live without counting as a
+    /// user pick on this Watch.
+    private var applyingHostDefault = false
     /// The app has been in front since launch.
     private var hasBeenActive = false
     /// The app went to the background since it was last in front.
@@ -171,14 +182,36 @@ final class WatchVoiceCall: ObservableObject {
     private var previousModelCall: UInt32?
 
     init() {
+        let chosen = UserDefaults.standard.object(forKey: WatchVoiceEngine.chosenKey) != nil
+            || UserDefaults.standard.string(forKey: WatchVoiceEngine.storageKey) != nil
         let stored = UserDefaults.standard.string(forKey: WatchVoiceEngine.storageKey).flatMap(WatchVoiceEngine.init(rawValue:))
-        engine = stored ?? .geminiLive
-        callEngine = stored ?? .geminiLive
+        // A stored engine without chosenKey is a pre-default install pick
+        // (or last session write); keep it. Read the last known host default
+        // before start-on-open, which can run before WatchConnectivity activates.
+        let initial = stored ?? (UserDefaults.standard.bool(forKey: WatchVoiceEngine.hostDefaultKey) ? .localLive : .geminiLive)
+        engine = initial
+        callEngine = initial
+        if chosen, UserDefaults.standard.object(forKey: WatchVoiceEngine.chosenKey) == nil {
+            UserDefaults.standard.set(true, forKey: WatchVoiceEngine.chosenKey)
+        }
         startsOnOpen = UserDefaults.standard.object(forKey: Self.startsOnOpenKey) as? Bool ?? true
         // Models publish before they change: read them once the change is in.
         for model in [direct.objectWillChange, bridge.objectWillChange] {
             model.sink { [weak self] _ in self?.queueRefresh() }.store(in: &cancellables)
         }
+    }
+
+    /// Host `voice.local_live.default` from the iPhone: apply Local Live
+    /// only while this Watch has no user-picked engine.
+    func applyHostDefaultLocalLive(_ defaultsToLocalLive: Bool) {
+        guard UserDefaults.standard.object(forKey: WatchVoiceEngine.chosenKey) == nil else { return }
+        UserDefaults.standard.set(defaultsToLocalLive, forKey: WatchVoiceEngine.hostDefaultKey)
+        let next: WatchVoiceEngine = defaultsToLocalLive ? .localLive : .geminiLive
+        guard engine != next else { return }
+        applyingHostDefault = true
+        engine = next
+        if !isActive { callEngine = next }
+        applyingHostDefault = false
     }
 
     /// A call is starting, running or ending.

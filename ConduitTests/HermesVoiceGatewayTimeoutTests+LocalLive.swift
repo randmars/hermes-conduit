@@ -1234,6 +1234,22 @@ extension VoiceConversationControllerTests {
 
 @MainActor
 extension AppStateVoiceCapabilityTests {
+    private final class LocalDefaultRequester: VoiceConfigurationRequesting {
+        var paths: [String] = []
+        func requestJSON(path: String, method: String, body: [String: Any]?) async throws -> [String: Any] {
+            paths.append(path)
+            return ["default": true]
+        }
+    }
+
+    func testLocalLiveServerDefaultRequiresJSONBoolean() throws {
+        for (json, expected) in [("true", true), ("false", false), ("1", false), ("\"true\"", false), ("null", false)] {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data("{\"default\":\(json)}".utf8)) as? [String: Any])
+            XCTAssertEqual(SpeechServerVoiceStatus.serverDefault(body), expected, json)
+        }
+        XCTAssertFalse(SpeechServerVoiceStatus.serverDefault([:]))
+    }
+
     func testLocalLiveIsOneLiveModeAndOpensItsOwnSheet() async {
         let defaults = makeScratchDefaults("LocalLiveAppState")
         let appState = AppState(defaults: defaults, loadSavedConnection: false)
@@ -1247,6 +1263,24 @@ extension AppStateVoiceCapabilityTests {
             appleSpeechAvailability: .ready(localeIdentifier: "en-US")
         )
         XCTAssertFalse(appState.isLocalLiveEnabled, "Off by default")
+        XCTAssertNil(appState.configuredLiveVoiceEngine(profile: appState.activeProfile))
+
+        let requester = LocalDefaultRequester()
+        appState.voiceCapabilityRequesterForTesting = requester
+        let intent = PendingVoiceIntent(profile: appState.activeProfile, startsFreshConversation: false, source: .composer)
+        let defaultOpened = await appState.openVoiceConversation(intent)
+        XCTAssertTrue(defaultOpened)
+        XCTAssertTrue(appState.showLocalLiveSheet)
+        XCTAssertFalse(appState.showVoiceSheet, "The first call must not start in Classic")
+        XCTAssertTrue(requester.paths.contains { $0.contains("/local-live/status") })
+        XCTAssertTrue(appState.isLocalLiveEnabled, "Host default starts Local Live with no user pick")
+        XCTAssertEqual(appState.configuredLiveVoiceEngine(profile: appState.activeProfile), .localLive)
+        XCTAssertTrue(appState.isLocalLiveAgent, "Host default starts agent mode")
+        XCTAssertTrue(appState.callRunsLocalLiveAgent)
+        XCTAssertNil(appState.configuredLiveVoiceEngine(profile: appState.activeProfile, gateway: "https://other.invalid"))
+        appState.closeLocalLiveConversation()
+        appState.applyVoiceMode(.classic)
+        XCTAssertFalse(appState.isLocalLiveEnabled, "Explicit Classic keeps the host default off")
         XCTAssertNil(appState.configuredLiveVoiceEngine(profile: appState.activeProfile))
 
         appState.setGrokLiveEnabled(true)

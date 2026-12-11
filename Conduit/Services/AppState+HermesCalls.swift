@@ -264,7 +264,8 @@ extension AppState {
             notificationsEncryption: Self.watchNotificationsEncryption(activeDashboardID.flatMap(notificationsEncryption(of:))),
             pluginAsk: PluginUpdateAsk.managedAsk,
             ringtone: HermesRingtoneStore().forAll.rawValue,
-            botRingtones: HermesRingtoneStore().bots
+            botRingtones: HermesRingtoneStore().bots,
+            defaultLocalLive: knownLocalLiveServerDefault(profile: handsFreeProfile)
         ))
     }
 
@@ -433,6 +434,8 @@ extension AppState {
             // Local Live outside agent mode has no model of its own to say
             // the call's news: classic voice takes it, as
             // openVoiceConversation does. In agent mode its fast model does.
+            await self.resolveLocalLiveServerDefaultIfNeeded(profile: profile)
+            guard !Task.isCancelled, self.activeProfile == profile, self.isConnected else { return }
             if let engine = self.configuredLiveVoiceEngine(profile: profile),
                engine != .localLive || self.usesLocalLiveAgent(profile: profile) {
                 HermesCallTrace.shared.note("Opening live voice (\(engine))")

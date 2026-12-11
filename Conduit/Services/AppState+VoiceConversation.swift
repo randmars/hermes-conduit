@@ -515,8 +515,14 @@ extension AppState {
             profile: profile,
             profileParameter: { [weak self] in self?.notifierPlugin.dashboardProfileParameter ?? "profile" }
         )
+        async let hostDefault: Void = refreshLocalLiveServerDefault(profile: profile)
         await service.reload(hermesConnected: isConnected)
+        await hostDefault
         guard profile == activeProfile, bridge === dashboardTicketBridge else { return }
+        if handsFreeProfile != profile {
+            await resolveLocalLiveServerDefaultIfNeeded(profile: handsFreeProfile)
+            guard profile == activeProfile, bridge === dashboardTicketBridge else { return }
+        }
         if isFirstVoiceSetup, defaults.object(forKey: enabledKey) == nil {
             defaults.set(true, forKey: enabledKey)
             await applyFirstVoiceSetupDefaults(profile: profile, service: service)
@@ -747,7 +753,71 @@ extension AppState {
         if preferences.gptLiveEnabled { return .gptLive }
         if preferences.grokLiveEnabled { return .grokLive }
         if preferences.localLiveEnabled { return .localLive }
+        // No live flag and no user pick: honor the host's default-to-Local-Live.
+        if !hasVoiceModeChoice(profile: profile, gateway: gateway),
+           localLiveServerDefault(profile: profile, gateway: gateway) {
+            return .localLive
+        }
         return nil
+    }
+
+    /// Whether `profile` should start Local Live from the host setting when
+    /// the user has not picked a mode on this device.
+    func localLiveServerDefault(profile: String, gateway: String? = nil) -> Bool {
+        knownLocalLiveServerDefault(profile: profile, gateway: gateway) == true
+    }
+
+    func knownLocalLiveServerDefault(profile: String, gateway: String? = nil) -> Bool? {
+        localLiveServerDefaultByProfile[voicePreferencesKey(profile: profile, gateway: gateway)]
+    }
+
+    /// Records the host's `voice.local_live.default` from a status read.
+    func noteLocalLiveServerDefault(_ defaultsToLocalLive: Bool, profile: String, gateway: String? = nil) {
+        let key = voicePreferencesKey(profile: profile, gateway: gateway)
+        let previous = localLiveServerDefaultByProfile[key]
+        localLiveServerDefaultByProfile[key] = defaultsToLocalLive
+        if previous != defaultsToLocalLive {
+            objectWillChange.send()
+            if profile == handsFreeProfile { shareWatchCallVoices() }
+        }
+    }
+
+    /// This marker is device-local; the voice preference blob is synced.
+    private func hasVoiceModeChoice(profile: String, gateway: String? = nil) -> Bool {
+        defaults.bool(forKey: voicePreferencesKey(profile: profile, gateway: gateway) + ".modeChosen")
+    }
+
+    func markVoiceModeChosen(profile: String? = nil) {
+        let target = profile ?? activeProfile
+        guard !hasVoiceModeChoice(profile: target) else { return }
+        objectWillChange.send()
+        defaults.set(true, forKey: voicePreferencesKey(profile: target) + ".modeChosen")
+    }
+
+    func resolveLocalLiveServerDefaultIfNeeded(profile: String) async {
+        let preferences = loadVoiceProfilePreferences(profile: profile)
+        guard localLiveServerDefaultByProfile[voicePreferencesKey(profile: profile)] == nil,
+              !hasVoiceModeChoice(profile: profile),
+              !preferences.localLiveEnabled, !preferences.gptLiveEnabled, !preferences.grokLiveEnabled,
+              !preferences.geminiLiveEnabled, !preferences.qwenLiveEnabled else { return }
+        await refreshLocalLiveServerDefault(profile: profile)
+    }
+
+    private func refreshLocalLiveServerDefault(profile: String) async {
+        guard isConnected, let bridge = dashboardTicketBridge else { return }
+        let requester = voiceCapabilityRequesterForTesting ?? bridge
+        let path = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: profile,
+                                             parameter: notifierPlugin.dashboardProfileParameter)
+        do {
+            let response = try await requester.requestJSON(path: path, method: "GET", body: nil)
+            guard !Task.isCancelled, bridge === dashboardTicketBridge, isConnected else { return }
+            noteLocalLiveServerDefault(SpeechServerVoiceStatus.serverDefault(response), profile: profile)
+        } catch let error as DashboardTicketBridgeError where GeminiLiveTokenClient.isMissingRoute(error) {
+            guard !Task.isCancelled, bridge === dashboardTicketBridge, isConnected else { return }
+            noteLocalLiveServerDefault(false, profile: profile)
+        } catch {
+            // A transient failure doesn't erase a known host preference.
+        }
     }
 
     /// The mode a voice screen's call is in, for its mode menu: the engine
@@ -881,6 +951,7 @@ extension AppState {
     /// Saves `choice` as the profile's voice mode. Turning one live mode on
     /// turns the others off; Classic is every live mode off.
     func applyVoiceMode(_ choice: VoiceModeChoice) {
+        markVoiceModeChosen()
         switch choice {
         case .classic:
             setQwenLiveEnabled(false)
@@ -922,6 +993,13 @@ extension AppState {
         // The mode is the requested profile's (Siri may name another one).
         let requestedProfile = intent.profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let targetProfile = requestedProfile.isEmpty ? activeProfile : requestedProfile
+        if intent.source != .hermesCall {
+            let bridge = dashboardTicketBridge
+            let profileAtStart = activeProfile
+            await resolveLocalLiveServerDefaultIfNeeded(profile: targetProfile)
+            guard !Task.isCancelled, widgetLease?.isCurrent != false, isConnected,
+                  profileAtStart == activeProfile, bridge === dashboardTicketBridge else { return false }
+        }
         // Live Voice started from a chat's mic, for a screenshot chat, or by
         // a wake phrase set to continue, works in that chat.
         let thread = intent.liveCallStartsInOpenChat(targetProfile: targetProfile, activeProfile: activeProfile) ? liveVoiceThreadForOpenChat() : nil

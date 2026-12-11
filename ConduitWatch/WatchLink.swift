@@ -81,6 +81,9 @@ final class WatchLink: ObservableObject {
         phoneContext = WatchPhoneContext.decode(session.receivedApplicationContext) ?? phoneContext
         HermesWatchCalls.keepMainProfileNames(phoneContext)
         HermesWatchCalls.keepRingtones(phoneContext)
+        if let defaultsToLocalLive = phoneContext?.defaultLocalLive {
+            WatchVoiceCall.shared.applyHostDefaultLocalLive(defaultsToLocalLive)
+        }
         WatchCallLog.shared.note("linkActivated", ["reachable": session.isReachable, "companionInstalled": session.isCompanionAppInstalled])
         // Lines that waited for the link, some from a previous run.
         WatchCallLog.shared.sendBatch()
@@ -91,6 +94,9 @@ final class WatchLink: ObservableObject {
         phoneContext = context
         HermesWatchCalls.keepMainProfileNames(context)
         HermesWatchCalls.keepRingtones(context)
+        if let defaultsToLocalLive = context.defaultLocalLive {
+            WatchVoiceCall.shared.applyHostDefaultLocalLive(defaultsToLocalLive)
+        }
     }
 
     fileprivate func reachabilityChanged(_ reachable: Bool) {

@@ -17,6 +17,7 @@ extension AppState {
     // MARK: - Grok Live
 
     func setGrokLiveEnabled(_ enabled: Bool) {
+        markVoiceModeChosen()
         var preferences = loadVoiceProfilePreferences(profile: activeProfile)
         let othersOn = preferences.qwenLiveEnabled || preferences.geminiLiveEnabled || preferences.gptLiveEnabled || preferences.localLiveEnabled
         guard preferences.grokLiveEnabled != enabled || (enabled && othersOn) else { return }
@@ -231,16 +232,16 @@ extension AppState {
 
     /// Local Live through the user's own speech server: an opt-in,
     /// per-profile Voice mode (off by default), never on together with
-    /// another live mode.
+    /// another live mode. Also true while the host default applies and
+    /// the user has not picked another mode on this device.
     var isLocalLiveEnabled: Bool {
-        let preferences = loadVoiceProfilePreferences(profile: activeProfile)
-        return preferences.localLiveEnabled && !preferences.qwenLiveEnabled && !preferences.geminiLiveEnabled
-            && !preferences.gptLiveEnabled && !preferences.grokLiveEnabled
+        configuredLiveVoiceEngine(profile: activeProfile) == .localLive
     }
 
     /// Local Live in agent mode (Live > Local) rather than Classic's
-    /// hands-free option on the speech server.
+    /// hands-free option on the speech server. Host default starts agent
+    /// mode (Live > Local), matching applyVoiceMode(.local).
     var isLocalLiveAgent: Bool {
-        loadVoiceProfilePreferences(profile: activeProfile).localLiveAgent
+        usesLocalLiveAgent(profile: activeProfile)
     }
 }

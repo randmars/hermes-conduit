@@ -19,8 +19,10 @@ extension AppState {
 
     /// The same for `profile`, which a call from Hermes and the voice start
     /// it asks for both read, so they pick the same voice.
-    func usesLocalLiveAgent(profile: String) -> Bool {
-        loadVoiceProfilePreferences(profile: profile).localLiveAgent
+    func usesLocalLiveAgent(profile: String, gateway: String? = nil) -> Bool {
+        let preferences = loadVoiceProfilePreferences(profile: profile, gateway: gateway)
+        if preferences.localLiveEnabled { return preferences.localLiveAgent }
+        return configuredLiveVoiceEngine(profile: profile, gateway: gateway) == .localLive
     }
 
     func setLocalLiveAgent(_ agent: Bool) {
@@ -99,6 +101,7 @@ extension AppState {
     }
 
     func setLocalLiveEnabled(_ enabled: Bool) {
+        markVoiceModeChosen()
         var preferences = loadVoiceProfilePreferences(profile: activeProfile)
         let othersOn = preferences.qwenLiveEnabled || preferences.geminiLiveEnabled || preferences.gptLiveEnabled || preferences.grokLiveEnabled
         guard preferences.localLiveEnabled != enabled || (enabled && othersOn) else { return }

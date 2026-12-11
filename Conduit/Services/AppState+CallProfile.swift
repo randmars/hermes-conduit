@@ -105,9 +105,13 @@ extension AppState {
     }
 
     /// Local Live in agent mode on the call's profile (`isLocalLiveAgent`
-    /// for the call, the same outside one).
+    /// for the call, the same outside one). Host default starts agent mode
+    /// when the user has not picked a voice mode on this device.
     var callRunsLocalLiveAgent: Bool {
-        callVoicePreferences.localLiveAgent
+        let gateway = callDashboardOffScreen.flatMap { id in
+            callRuntimeOffScreen?.connection?.baseUrl ?? savedDashboardRegistry.dashboard(with: id)?.normalizedURL
+        }
+        return usesLocalLiveAgent(profile: voiceCallProfile, gateway: gateway)
     }
 
     /// `voiceCallProfile` when it isn't the profile on screen: what a call's

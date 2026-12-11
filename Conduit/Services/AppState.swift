@@ -2320,6 +2320,11 @@ final class AppState: ObservableObject {
     /// turns, kept for the rest of the call.
     var localLiveOwnChat: VoiceThreadTarget?
 
+    /// Host `voice.local_live.default` last seen per profile (from
+    /// `/local-live/status`). Used only while the profile has no
+    /// user-chosen voice mode.
+    var localLiveServerDefaultByProfile: [String: Bool] = [:]
+
     /// A Local Live call's turns, run as Hermes turns in the call's chat.
     lazy var localLiveTurns: LocalLiveTurnRunner = LocalLiveTurnRunner(backend: LocalLiveTurnRunner.Backend(
         resolveChat: { [weak self] in
