@@ -793,7 +793,7 @@ extension AppState {
         defaults.set(true, forKey: voicePreferencesKey(profile: target) + ".modeChosen")
     }
 
-    private func inheritsHostVoiceDefault(profile: String) -> Bool {
+    func inheritsHostVoiceDefault(profile: String) -> Bool {
         let preferences = loadVoiceProfilePreferences(profile: profile)
         return !hasVoiceModeChoice(profile: profile)
             && !preferences.localLiveEnabled && !preferences.gptLiveEnabled && !preferences.grokLiveEnabled
@@ -836,7 +836,7 @@ extension AppState {
         return [:]
     }
 
-    private func readLocalLiveServerDefault(profile: String) async -> Bool? {
+    func readLocalLiveServerDefault(profile: String) async -> Bool? {
         guard isConnected, let bridge = dashboardTicketBridge else { return nil }
         let path = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: profile,
                                              parameter: notifierPlugin.dashboardProfileParameter)
