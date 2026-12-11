@@ -267,17 +267,12 @@ extension AppState {
     /// Bot Chat can call without Classic's providers. For an unset mode,
     /// let an eligible bot's status read settle availability at launch.
     func phoneVoiceUnavailableReason(forBotProfiles profiles: [String]) -> String? {
-        let classicReason = phoneVoiceUnavailableReason
-        guard isConnected, !hasVoiceModeChoice(profile: activeProfile), !profiles.isEmpty else { return classicReason }
-        let preferences = loadVoiceProfilePreferences(profile: activeProfile)
-        guard !preferences.geminiLiveEnabled, !preferences.qwenLiveEnabled, !preferences.gptLiveEnabled,
-              !preferences.grokLiveEnabled, !preferences.localLiveEnabled else { return classicReason }
-        if profiles.contains(where: { localLiveServerDefaultByProfile[voicePreferencesKey(profile: $0)] != false }) {
-            return nil
+        guard isConnected, !profiles.isEmpty, inheritsHostVoiceDefault(profile: activeProfile) else {
+            return phoneVoiceUnavailableReason
         }
-        // An explicit false for the called bot must not be hidden by a true
-        // workspace default; the call will use Classic here.
-        return voiceUnavailableReason
+        // A previous Classic recommendation is not a reason to prevent the
+        // next attempt. The call reads the bot's current status before capture.
+        return nil
     }
 
     var canStartPhoneVoiceConversation: Bool { phoneVoiceUnavailableReason == nil }
@@ -805,13 +800,19 @@ extension AppState {
         defaults.set(true, forKey: voicePreferencesKey(profile: target) + ".modeChosen")
     }
 
-    func resolveLocalLiveServerDefaultIfNeeded(profile: String, hostDefaultProfile: String? = nil) async {
+    private func inheritsHostVoiceDefault(profile: String) -> Bool {
         let preferences = loadVoiceProfilePreferences(profile: profile)
+        return !hasVoiceModeChoice(profile: profile)
+            && !preferences.localLiveEnabled && !preferences.gptLiveEnabled && !preferences.grokLiveEnabled
+            && !preferences.geminiLiveEnabled && !preferences.qwenLiveEnabled
+    }
+
+    func resolveLocalLiveServerDefaultIfNeeded(profile: String, hostDefaultProfile: String? = nil) async {
+        guard inheritsHostVoiceDefault(profile: profile) else { return }
         let hostProfile = hostDefaultProfile ?? profile
-        guard localLiveServerDefaultByProfile[voicePreferencesKey(profile: hostProfile)] == nil,
-              !hasVoiceModeChoice(profile: profile),
-              !preferences.localLiveEnabled, !preferences.gptLiveEnabled, !preferences.grokLiveEnabled,
-              !preferences.geminiLiveEnabled, !preferences.qwenLiveEnabled else { return }
+        // Ordinary workspace recommendations are refreshed with capabilities.
+        // A Bot Chat is outside that refresh scope: read it on each launch.
+        guard hostDefaultProfile != nil || localLiveServerDefaultByProfile[voicePreferencesKey(profile: hostProfile)] == nil else { return }
         await refreshLocalLiveServerDefault(profile: hostProfile)
     }
 
@@ -844,12 +845,16 @@ extension AppState {
 
     private func readLocalLiveServerDefault(profile: String) async -> Bool? {
         guard isConnected, let bridge = dashboardTicketBridge else { return nil }
-        let requester = voiceCapabilityRequesterForTesting ?? bridge
         let path = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: profile,
                                              parameter: notifierPlugin.dashboardProfileParameter)
         let value: Bool
         do {
-            let response = try await requester.requestJSON(path: path, method: "GET", body: nil)
+            let response: [String: Any]
+            if let requester = voiceCapabilityRequesterForTesting {
+                response = try await requester.requestJSON(path: path, method: "GET", body: nil)
+            } else {
+                response = try await bridge.requestJSON(path: path, timeoutMilliseconds: 3_000)
+            }
             value = SpeechServerVoiceStatus.serverDefault(response)
         } catch let error as DashboardTicketBridgeError where GeminiLiveTokenClient.isMissingRoute(error) {
             value = false
@@ -1041,12 +1046,14 @@ extension AppState {
         let defaultProfile = intent.source == .hermesCall ? nil : thread?.profile
         if intent.source != .hermesCall {
             let bridge = dashboardTicketBridge
+            let dashboardAtStart = activeDashboardID
             let profileAtStart = activeProfile
             let chatAtStart = activeSessionId
             await resolveLocalLiveServerDefaultIfNeeded(profile: targetProfile, hostDefaultProfile: defaultProfile)
             guard !Task.isCancelled, widgetLease?.isCurrent != false, isConnected,
-                  profileAtStart == activeProfile, bridge === dashboardTicketBridge,
-                  !startsInOpenChat || chatAtStart == activeSessionId else { return false }
+                  profileAtStart == activeProfile, bridge === dashboardTicketBridge, dashboardAtStart == activeDashboardID,
+                  !startsInOpenChat || chatAtStart == activeSessionId,
+                  defaultProfile == nil || defaultProfile == liveVoiceThreadForOpenChat()?.profile else { return false }
         }
         var liveEngine = configuredLiveVoiceEngine(profile: targetProfile, hostDefaultProfile: defaultProfile)
         // Voice from a saved call's row picks that call up: the same row,

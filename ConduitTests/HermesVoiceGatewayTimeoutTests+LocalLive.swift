@@ -1350,6 +1350,66 @@ extension AppStateVoiceCapabilityTests {
                                         switchDuringClassicPreparation: true)
     }
 
+    func testWarmBotChatPicksUpHostActivationWithoutClassicSpeech() async {
+        await assertWarmBotChatDefault(initial: false, explicitClassic: false)
+    }
+
+    func testWarmBotChatPicksUpHostRollback() async {
+        await assertWarmBotChatDefault(initial: true, explicitClassic: false)
+    }
+
+    func testWarmBotChatKeepsExplicitClassicAfterHostActivation() async {
+        await assertWarmBotChatDefault(initial: false, explicitClassic: true)
+    }
+
+    private func assertWarmBotChatDefault(initial: Bool, explicitClassic: Bool) async {
+        let appState = AppState(defaults: makeScratchDefaults("WarmBotChatDefault"), loadSavedConnection: false)
+        appState.connection = HermesConnection(baseUrl: "https://example.com", ticket: "test-ticket")
+        appState.isConnected = true
+        appState.activeProfile = "workspace"
+        appState.activeSessionId = "bot-chat"
+        appState.noteBotChatSessionForTesting("bot-chat", profile: "called-bot")
+        let bridge = DashboardTicketBridge(baseURL: "https://example.com")
+        func reportMissingClassicSpeech() {
+            appState.installVoiceCapabilityStateForTesting(
+                bridge: bridge,
+                snapshot: VoiceCapabilitySnapshot(isGatewayConnected: true, supportsTranscription: false, supportsSpeech: false, unavailableReason: "No STT"),
+                isVoiceEnabled: true,
+                transcriptionMode: .hermes
+            )
+        }
+        reportMissingClassicSpeech()
+        let requester = LocalDefaultRequester()
+        let botPath = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: "called-bot",
+                                                parameter: appState.notifierPlugin.dashboardProfileParameter)
+        requester.response = { $0 == botPath ? initial : false }
+        appState.voiceCapabilityRequesterForTesting = requester
+        let intent = PendingVoiceIntent(profile: "workspace", startsFreshConversation: false, source: .composer)
+        _ = await appState.openVoiceConversation(intent)
+        XCTAssertEqual(appState.showLocalLiveSheet, initial)
+        XCTAssertEqual(requester.paths.filter { $0 == botPath }.count, 1)
+        if initial { appState.closeLocalLiveConversation() }
+        if explicitClassic { appState.applyVoiceMode(.classic) }
+
+        // The first Classic attempt can refresh capabilities or migrate its
+        // transcription mode; model missing speech at the second button press.
+        reportMissingClassicSpeech()
+        requester.response = { $0 == botPath ? !initial : false }
+        XCTAssertNotNil(appState.voiceUnavailableReason, "Fixture must actually lack Classic speech")
+        let inputs = V2VoiceButtonInputs(appState: appState, context: .conversation, style: .circle, appChatVoiceButton: "")
+        if explicitClassic {
+            XCTAssertNotNil(inputs.unavailableReason, "Explicit Classic still requires its speech providers")
+        } else {
+            XCTAssertNil(inputs.unavailableReason, "An old response cannot make the call button unclickable")
+        }
+        _ = await appState.openVoiceConversation(intent)
+        XCTAssertEqual(requester.paths.filter { $0 == botPath }.count, explicitClassic ? 1 : 2)
+        XCTAssertEqual(appState.showLocalLiveSheet, !initial && !explicitClassic)
+        XCTAssertEqual(appState.activeProfile, "workspace")
+        XCTAssertEqual(appState.activeSessionId, "bot-chat")
+        if appState.showLocalLiveSheet { appState.closeLocalLiveConversation() }
+    }
+
     private func assertBotChatVoiceDefault(workspaceDefault: Bool, botDefault: Bool, explicitClassic: Bool,
                                            switchDuringClassicPreparation: Bool = false) async {
         let appState = AppState(defaults: makeScratchDefaults("BotChatVoiceDefault-\(workspaceDefault)-\(explicitClassic)"), loadSavedConnection: false)
