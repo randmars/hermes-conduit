@@ -240,7 +240,7 @@ final class WatchVoiceCall: ObservableObject {
         begin(ring: ring, answer: answer, engine: chosen ?? engine)
     }
 
-    private func begin(ring: String? = nil, answer: HermesRingAnswer? = nil, engine: WatchVoiceEngine) {
+    private func begin(ring: String? = nil, answer: HermesRingAnswer? = nil, engine: WatchVoiceEngine, hostDefaultID: UUID? = nil) {
         callEngine = engine
         summaryDismissed = false
         liveSince = nil
@@ -259,10 +259,10 @@ final class WatchVoiceCall: ObservableObject {
         phase = .preparing
         previousModelCall = modelCallID
         switch callEngine {
-        case .geminiLive: Task { await direct.start(engine: .gemini, ring: ring, answer: answer) }
+        case .geminiLive: Task { await direct.start(engine: .gemini, ring: ring, answer: answer, hostDefaultID: hostDefaultID) }
         case .qwenLive: Task { await direct.start(engine: .qwen, ring: ring, answer: answer) }
         case .grokLive: Task { await direct.start(engine: .grok, ring: ring, answer: answer) }
-        case .localLive: Task { await direct.start(engine: .localLive, ring: ring, answer: answer) }
+        case .localLive: Task { await direct.start(engine: .localLive, ring: ring, answer: answer, hostDefaultID: hostDefaultID) }
         case .gptLive: Task { await bridge.start(ring: ring, answer: answer) }
         }
     }
@@ -488,7 +488,7 @@ final class WatchVoiceCall: ObservableObject {
         if timedOut {
             WatchCallLog.shared.note("callStartHostDefaultWaitExpired", ["engine": resolved.rawValue])
         }
-        finishPendingHostDefaultStart(lookup.id, with: resolved)
+        finishPendingHostDefaultStart(lookup.id, with: resolved, hostDefaultID: timedOut ? nil : lookup.id)
     }
 
     private func cancelPendingHostDefaultStart() {
@@ -497,7 +497,7 @@ final class WatchVoiceCall: ObservableObject {
         hostDefaultWaitTimer = nil
     }
 
-    private func finishPendingHostDefaultStart(_ id: UUID, with resolved: WatchVoiceEngine) {
+    private func finishPendingHostDefaultStart(_ id: UUID, with resolved: WatchVoiceEngine, hostDefaultID: UUID? = nil) {
         guard let pending = pendingStartAfterHostDefault, pending.lookup.id == id else { return }
         cancelPendingHostDefaultStart()
         guard !isActive, !HermesWatchCalls.shared.holdsCall else { return }
@@ -514,7 +514,7 @@ final class WatchVoiceCall: ObservableObject {
             }
             dismissEnded()
         }
-        begin(engine: resolved)
+        begin(engine: resolved, hostDefaultID: hostDefaultID)
     }
 
     // MARK: Screenshot fixture

@@ -180,7 +180,13 @@ struct V2VoiceButtonInputs: Equatable {
         let composerEnabledOnceSynced = composerIsEnabled || appState.composerWaitsForResync
         composerTakesVoice = composerIsEnabled && !voiceInUse
         composerTakesVoiceOnceSynced = composerEnabledOnceSynced && !voiceInUse
-        unavailableReason = appState.phoneVoiceUnavailableReason
+        callableBots = context == .bots
+            ? V2VoiceButton.botsToCall(appState.shownBotRoster).map { V2VoiceBotChoice(id: $0.name, label: $0.displayLabel) }
+            : []
+        let hostDefaultProfiles = context == .conversation
+            ? appState.liveVoiceThreadForOpenChat()?.profile.map { [$0] } ?? []
+            : callableBots.map(\.id)
+        unavailableReason = appState.phoneVoiceUnavailableReason(forBotProfiles: hostDefaultProfiles)
         // A live mode is off while Conduit reconnects, which a resync the
         // composer waits on is: once synced it is connected again.
         let blockedOnceSynced = appState.isPreparingVoiceResume || voiceInUse
@@ -209,9 +215,6 @@ struct V2VoiceButtonInputs: Equatable {
         } else {
             recentChats = []
         }
-        callableBots = context == .bots
-            ? V2VoiceButton.botsToCall(appState.shownBotRoster).map { V2VoiceBotChoice(id: $0.name, label: $0.displayLabel) }
-            : []
         if context != .conversation {
             conversationCallLabel = ""
         } else if appState.openChatCallToResume != nil {

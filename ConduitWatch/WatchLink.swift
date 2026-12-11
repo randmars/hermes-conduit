@@ -39,6 +39,7 @@ final class WatchLink: ObservableObject {
     /// message (nil if it couldn't be read); `failure` gets the send error.
     func send(
         _ message: WatchVoiceWire.Message,
+        hostDefaultID: UUID? = nil,
         reply: ((WatchVoiceWire.Message?) -> Void)? = nil,
         failure: ((Error) -> Void)? = nil
     ) {
@@ -47,7 +48,7 @@ final class WatchLink: ObservableObject {
             failure?(WatchLinkError.notActivated)
             return
         }
-        let payload = WatchVoiceWire.encode(message)
+        let payload = WatchHostDefaultStart.encodeStart(message, reservation: hostDefaultID)
         if let reply {
             session.sendMessage(payload, replyHandler: { answer in
                 let decoded = WatchVoiceWire.decode(answer)

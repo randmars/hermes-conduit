@@ -1269,9 +1269,136 @@ extension AppStateVoiceCapabilityTests {
                 return !previous
             }
             appState.voiceCapabilityRequesterForTesting = requester
-            let result = await appState.resolveWatchHostDefault()
+            let start = WatchHostDefaultStart()
+            let reply = await appState.watchHostDefaultReply(to: start.id)
             XCTAssertEqual(requester.paths, [oldPath, currentPath])
-            XCTAssertEqual(result, !previous, "A reply for the previous target must not select the engine")
+            XCTAssertEqual(start.engineRawValue(reply: reply), previous ? "geminiLive" : "localLive",
+                           "A reply for the previous target must not select the engine")
+        }
+    }
+
+    func testWatchRejectsHostDefaultAfterReplyWhenHandsFreeTargetChanges() async throws {
+        for initialDefault in [false, true] {
+            let state = AppState(defaults: makeScratchDefaults("WatchAfterReply-\(initialDefault)"), loadSavedConnection: false)
+            state.connection = HermesConnection(baseUrl: "https://example.com", ticket: "test-ticket")
+            state.isConnected = true
+            state.activeProfile = "workspace"
+            let dashboard = UUID()
+            state.savedDashboardRegistry.activeDashboardID = dashboard
+            AppState.storeHandsFreeProfileChoice("first", in: .standard, dashboard: dashboard)
+            defer { AppState.storeHandsFreeProfileChoice(nil, in: .standard, dashboard: dashboard) }
+            state.installVoiceCapabilityStateForTesting(
+                bridge: DashboardTicketBridge(baseURL: "https://example.com"),
+                snapshot: VoiceCapabilitySnapshot(isGatewayConnected: true, supportsTranscription: false, supportsSpeech: false, unavailableReason: nil),
+                isVoiceEnabled: false,
+                transcriptionMode: .hermes,
+                appleSpeechAvailability: .ready(localeIdentifier: "en-US")
+            )
+            state.profiles = ["workspace", "first", "second"]
+            XCTAssertEqual(state.handsFreeProfile, "first")
+            let requester = LocalDefaultRequester()
+            let firstPath = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: "first",
+                                                     parameter: state.notifierPlugin.dashboardProfileParameter)
+            requester.response = { $0 == firstPath ? initialDefault : !initialDefault }
+            state.voiceCapabilityRequesterForTesting = requester
+            let start = WatchHostDefaultStart()
+            let reply = await state.watchHostDefaultReply(to: start.id)
+            let mode = try XCTUnwrap(start.engineRawValue(reply: reply))
+            XCTAssertEqual(mode, initialDefault ? "localLive" : "geminiLive")
+            let request: WatchVoiceWire.Message = initialDefault
+                ? .localLiveStart(callID: 42, version: WatchVoiceWire.version, ring: nil)
+                : .directStart(callID: 42, version: WatchVoiceWire.version, ring: nil)
+            let payload = WatchHostDefaultStart.encodeStart(request, reservation: start.id)
+            let id = try XCTUnwrap(WatchHostDefaultStart.reservationID(payload))
+            let decoded = try XCTUnwrap(WatchVoiceWire.decode(payload))
+            XCTAssertNil(WatchHostDefaultStart.reservationID(WatchHostDefaultStart.encodeStart(request, reservation: nil)))
+            let reservation = try XCTUnwrap(state.watchHostDefaultReservation(id, localLive: initialDefault))
+            XCTAssertEqual(reservation.connection.profile, "first")
+            XCTAssertNil(state.watchHostDefaultReservation(id, localLive: !initialDefault))
+
+            // The reply was delivered, then the phone switched the
+            // hands-free target without switching the workspace. The same
+            // wire request must be refused before any engine is prepared.
+            AppState.storeHandsFreeProfileChoice("second", in: .standard, dashboard: dashboard)
+            XCTAssertEqual(state.activeProfile, "workspace")
+            XCTAssertNil(state.watchHostDefaultReservation(id, localLive: initialDefault))
+            XCTAssertFalse(state.watchHostDefaultReservationIsCurrent(reservation))
+            var response: WatchVoiceWire.Message?
+            WatchDirectBroker(link: .shared, appState: { state }).handle(decoded, hostDefaultID: id) {
+                response = WatchVoiceWire.decode($0)
+            }
+            guard case .callRefused(let callID, let reason)? = response else {
+                return XCTFail("The phone accepted a stale target or did not answer")
+            }
+            XCTAssertEqual(callID, 42)
+            XCTAssertEqual(reason, WatchVoiceStartFailure.connectionChanged)
+            let fresh = WatchHostDefaultStart()
+            let freshReply = await state.watchHostDefaultReply(to: fresh.id)
+            XCTAssertEqual(fresh.engineRawValue(reply: freshReply), initialDefault ? "geminiLive" : "localLive")
+            XCTAssertEqual(state.watchHostDefaultReservation(fresh.id, localLive: !initialDefault)?.connection.profile, "second")
+        }
+    }
+
+    func testBotChatStartsWithCalledBotsLocalLiveDefault() async {
+        await assertBotChatVoiceDefault(workspaceDefault: false, botDefault: true, explicitClassic: false)
+        await assertBotChatVoiceDefault(workspaceDefault: true, botDefault: false, explicitClassic: false)
+        await assertBotChatVoiceDefault(workspaceDefault: false, botDefault: true, explicitClassic: true)
+    }
+
+    func testBotChatClassicDefaultDoesNotStartInAnotherChatDuringPreparation() async {
+        await assertBotChatVoiceDefault(workspaceDefault: true, botDefault: false, explicitClassic: false,
+                                        switchDuringClassicPreparation: true)
+    }
+
+    private func assertBotChatVoiceDefault(workspaceDefault: Bool, botDefault: Bool, explicitClassic: Bool,
+                                           switchDuringClassicPreparation: Bool = false) async {
+        let appState = AppState(defaults: makeScratchDefaults("BotChatVoiceDefault-\(workspaceDefault)-\(explicitClassic)"), loadSavedConnection: false)
+        appState.connection = HermesConnection(baseUrl: "https://example.com", ticket: "test-ticket")
+        appState.isConnected = true
+        appState.activeProfile = "workspace"
+        appState.activeSessionId = "bot-chat"
+        appState.noteBotChatSessionForTesting("bot-chat", profile: "called-bot")
+        appState.installVoiceCapabilityStateForTesting(
+            bridge: DashboardTicketBridge(baseURL: "https://example.com"),
+            snapshot: VoiceCapabilitySnapshot(isGatewayConnected: true, supportsTranscription: false, supportsSpeech: false, unavailableReason: "No STT"),
+            isVoiceEnabled: false,
+            transcriptionMode: .hermes,
+            appleSpeechAvailability: .ready(localeIdentifier: "en-US")
+        )
+        let requester = LocalDefaultRequester()
+        let botPath = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: "called-bot",
+                                                parameter: appState.notifierPlugin.dashboardProfileParameter)
+        requester.response = { $0 == botPath ? botDefault : workspaceDefault }
+        appState.voiceCapabilityRequesterForTesting = requester
+        appState.noteLocalLiveServerDefault(workspaceDefault, profile: "workspace")
+        if explicitClassic { appState.applyVoiceMode(.classic) }
+        if !workspaceDefault && botDefault && !explicitClassic {
+            let inputs = V2VoiceButtonInputs(appState: appState, context: .conversation, style: .circle, appChatVoiceButton: "")
+            XCTAssertNil(inputs.unavailableReason, "An unread Bot Chat default must not leave the call button blocked on missing Classic providers")
+        }
+
+        if switchDuringClassicPreparation {
+            appState.voiceStartRefreshEndedForTesting = { [weak appState] in
+                appState?.activeSessionId = "another-chat"
+            }
+        }
+        let opened = await appState.openVoiceConversation(.init(profile: "workspace", startsFreshConversation: false, source: .composer))
+        if switchDuringClassicPreparation {
+            XCTAssertFalse(opened, "The old recommendation must not start a call on the new chat")
+            XCTAssertFalse(appState.showVoiceSheet)
+            XCTAssertFalse(appState.showLocalLiveSheet)
+            XCTAssertEqual(appState.activeSessionId, "another-chat")
+            return
+        }
+
+        XCTAssertEqual(appState.showLocalLiveSheet, botDefault && !explicitClassic)
+        XCTAssertEqual(requester.paths.contains(botPath), !explicitClassic)
+        XCTAssertEqual(appState.activeProfile, "workspace")
+        XCTAssertEqual(appState.activeSessionId, "bot-chat")
+        if botDefault && !explicitClassic {
+            XCTAssertEqual(appState.voiceBackgroundJobSupervisor.liveThread?.profile, "called-bot")
+            XCTAssertTrue(appState.callRunsLocalLiveAgent)
+            appState.closeLocalLiveConversation()
         }
     }
 

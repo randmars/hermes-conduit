@@ -111,7 +111,7 @@ extension AppState {
         let gateway = callDashboardOffScreen.flatMap { id in
             callRuntimeOffScreen?.connection?.baseUrl ?? savedDashboardRegistry.dashboard(with: id)?.normalizedURL
         }
-        return usesLocalLiveAgent(profile: voiceCallProfile, gateway: gateway)
+        return usesLocalLiveAgent(profile: voiceCallProfile, gateway: gateway, hostDefaultProfile: liveCallHostDefaultProfile)
     }
 
     /// `voiceCallProfile` when it isn't the profile on screen: what a call's

@@ -264,6 +264,22 @@ extension AppState {
         return voiceUnavailableReason
     }
 
+    /// Bot Chat can call without Classic's providers. For an unset mode,
+    /// let an eligible bot's status read settle availability at launch.
+    func phoneVoiceUnavailableReason(forBotProfiles profiles: [String]) -> String? {
+        let classicReason = phoneVoiceUnavailableReason
+        guard isConnected, !hasVoiceModeChoice(profile: activeProfile), !profiles.isEmpty else { return classicReason }
+        let preferences = loadVoiceProfilePreferences(profile: activeProfile)
+        guard !preferences.geminiLiveEnabled, !preferences.qwenLiveEnabled, !preferences.gptLiveEnabled,
+              !preferences.grokLiveEnabled, !preferences.localLiveEnabled else { return classicReason }
+        if profiles.contains(where: { localLiveServerDefaultByProfile[voicePreferencesKey(profile: $0)] != false }) {
+            return nil
+        }
+        // An explicit false for the called bot must not be hidden by a true
+        // workspace default; the call will use Classic here.
+        return voiceUnavailableReason
+    }
+
     var canStartPhoneVoiceConversation: Bool { phoneVoiceUnavailableReason == nil }
 
     /// Whether the composer offers its voice button (in the trailing slot it
@@ -746,7 +762,7 @@ extension AppState {
     /// The profile's live voice mode, in the order a voice launch tries
     /// them; nil when the profile uses classic voice. `gateway` reads it for
     /// a server Conduit isn't connected to yet.
-    func configuredLiveVoiceEngine(profile: String, gateway: String? = nil) -> VoiceCallEngine? {
+    func configuredLiveVoiceEngine(profile: String, gateway: String? = nil, hostDefaultProfile: String? = nil) -> VoiceCallEngine? {
         let preferences = loadVoiceProfilePreferences(profile: profile, gateway: gateway)
         if preferences.geminiLiveEnabled { return .geminiLive }
         if preferences.qwenLiveEnabled { return .qwenLive }
@@ -755,7 +771,7 @@ extension AppState {
         if preferences.localLiveEnabled { return .localLive }
         // No live flag and no user pick: honor the host's default-to-Local-Live.
         if !hasVoiceModeChoice(profile: profile, gateway: gateway),
-           localLiveServerDefault(profile: profile, gateway: gateway) {
+           localLiveServerDefault(profile: hostDefaultProfile ?? profile, gateway: gateway) {
             return .localLive
         }
         return nil
@@ -789,13 +805,14 @@ extension AppState {
         defaults.set(true, forKey: voicePreferencesKey(profile: target) + ".modeChosen")
     }
 
-    func resolveLocalLiveServerDefaultIfNeeded(profile: String) async {
+    func resolveLocalLiveServerDefaultIfNeeded(profile: String, hostDefaultProfile: String? = nil) async {
         let preferences = loadVoiceProfilePreferences(profile: profile)
-        guard localLiveServerDefaultByProfile[voicePreferencesKey(profile: profile)] == nil,
+        let hostProfile = hostDefaultProfile ?? profile
+        guard localLiveServerDefaultByProfile[voicePreferencesKey(profile: hostProfile)] == nil,
               !hasVoiceModeChoice(profile: profile),
               !preferences.localLiveEnabled, !preferences.gptLiveEnabled, !preferences.grokLiveEnabled,
               !preferences.geminiLiveEnabled, !preferences.qwenLiveEnabled else { return }
-        await refreshLocalLiveServerDefault(profile: profile)
+        await refreshLocalLiveServerDefault(profile: hostProfile)
     }
 
     func refreshLocalLiveServerDefault(profile: String) async {
@@ -806,19 +823,23 @@ extension AppState {
 
     /// Read the target the Watch is starting on, not the last host that
     /// shared application context. A switch during the read invalidates it.
-    func resolveWatchHostDefault() async -> Bool? {
-        guard await connectForWatchDirectCall(timeout: .seconds(2)) else { return nil }
+    func watchHostDefaultReply(to id: UUID) async -> [String: Any] {
+        latestWatchHostDefaultRequest = id
+        pendingWatchHostDefault = nil
+        guard await connectForWatchDirectCall(timeout: .seconds(2)) else { return [:] }
         for _ in 0..<2 {
-            let dashboard = activeDashboardID
-            let profile = handsFreeProfile
-            let bridge = dashboardTicketBridge
-            let value = await readLocalLiveServerDefault(profile: profile)
-            guard !Task.isCancelled else { return nil }
-            if dashboard == activeDashboardID, profile == handsFreeProfile, bridge === dashboardTicketBridge {
-                return value
+            guard latestWatchHostDefaultRequest == id, let bridge = dashboardTicketBridge else { return [:] }
+            let target = watchDirectConnection
+            let value = await readLocalLiveServerDefault(profile: target.profile)
+            guard !Task.isCancelled, latestWatchHostDefaultRequest == id else { return [:] }
+            if target == watchDirectConnection, bridge === dashboardTicketBridge {
+                guard let value else { return [:] }
+                pendingWatchHostDefault = .init(id: id, connection: target, bridge: bridge,
+                                                localLive: value, expires: .now + .seconds(120))
+                return WatchHostDefaultStart.reply(to: id, defaultsToLocalLive: value)
             }
         }
-        return nil
+        return [:]
     }
 
     private func readLocalLiveServerDefault(profile: String) async -> Bool? {
@@ -1012,17 +1033,22 @@ extension AppState {
         // The mode is the requested profile's (Siri may name another one).
         let requestedProfile = intent.profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let targetProfile = requestedProfile.isEmpty ? activeProfile : requestedProfile
+        // Capture the chat before the status read. For Bot Chat the call
+        // still uses the workspace's saved mode; only the host default comes
+        // from the bot the call actually speaks as.
+        let startsInOpenChat = intent.liveCallStartsInOpenChat(targetProfile: targetProfile, activeProfile: activeProfile)
+        let thread = startsInOpenChat ? liveVoiceThreadForOpenChat() : nil
+        let defaultProfile = intent.source == .hermesCall ? nil : thread?.profile
         if intent.source != .hermesCall {
             let bridge = dashboardTicketBridge
             let profileAtStart = activeProfile
-            await resolveLocalLiveServerDefaultIfNeeded(profile: targetProfile)
+            let chatAtStart = activeSessionId
+            await resolveLocalLiveServerDefaultIfNeeded(profile: targetProfile, hostDefaultProfile: defaultProfile)
             guard !Task.isCancelled, widgetLease?.isCurrent != false, isConnected,
-                  profileAtStart == activeProfile, bridge === dashboardTicketBridge else { return false }
+                  profileAtStart == activeProfile, bridge === dashboardTicketBridge,
+                  !startsInOpenChat || chatAtStart == activeSessionId else { return false }
         }
-        // Live Voice started from a chat's mic, for a screenshot chat, or by
-        // a wake phrase set to continue, works in that chat.
-        let thread = intent.liveCallStartsInOpenChat(targetProfile: targetProfile, activeProfile: activeProfile) ? liveVoiceThreadForOpenChat() : nil
-        var liveEngine = configuredLiveVoiceEngine(profile: targetProfile)
+        var liveEngine = configuredLiveVoiceEngine(profile: targetProfile, hostDefaultProfile: defaultProfile)
         // Voice from a saved call's row picks that call up: the same row,
         // not another one beside it.
         if liveEngine != nil,
@@ -1066,19 +1092,28 @@ extension AppState {
             case .qwenLive: return openQwenLiveConversation(attachingTo: thread, initialCaptureAuthorization: initialCaptureAuthorization)
             case .gptLive: return openGPTLiveConversation(attachingTo: thread, initialCaptureAuthorization: initialCaptureAuthorization)
             case .grokLive: return openGrokLiveConversation(attachingTo: thread, initialCaptureAuthorization: initialCaptureAuthorization)
-            case .localLive: return openLocalLiveConversation(attachingTo: thread, initialCaptureAuthorization: initialCaptureAuthorization)
+            case .localLive: return openLocalLiveConversation(attachingTo: thread, hostDefaultProfile: defaultProfile, initialCaptureAuthorization: initialCaptureAuthorization)
             }
         }
         // Mutual exclusion: the voice conversation owns playback while its
         // sheet is open, so a read aloud started before must not continue.
         messageReadAloudController.stop()
         if showVoiceSheet { closeVoiceConversation() }
+        let botChatIsCurrent: (() -> Bool)? = if let defaultProfile, let thread {
+            { [weak self, bridge = dashboardTicketBridge, dashboard = activeDashboardID] in
+                guard let self else { return false }
+                return self.dashboardTicketBridge === bridge && self.activeDashboardID == dashboard
+                    && self.activeSessionId == thread.runtimeSessionID
+                    && self.botConversationProfile(for: thread.runtimeSessionID) == defaultProfile
+            }
+        } else { nil }
         let outcome = await prepareVoiceConversation(
             profile: intent.profile,
             startsFreshConversation: intent.startsFreshConversation,
             widgetLease: widgetLease,
             yieldsToACall: intent.source == .screenQuestion,
-            joinsTurnWaitingOnUser: intent.source == .hermesCall
+            joinsTurnWaitingOnUser: intent.source == .hermesCall,
+            stillTargetsBotChat: botChatIsCurrent
         )
         guard widgetLease?.isCurrent != false else { return false }
         switch outcome {
@@ -1148,7 +1183,8 @@ extension AppState {
         startsFreshConversation: Bool,
         widgetLease: WidgetLaunchLease? = nil,
         yieldsToACall: Bool = false,
-        joinsTurnWaitingOnUser: Bool = false
+        joinsTurnWaitingOnUser: Bool = false,
+        stillTargetsBotChat: (() -> Bool)? = nil
     ) async -> VoiceConversationPrepareOutcome {
         // The classic conversation (e.g. CarPlay) takes over from Gemini
         // Live: the two voice modes never run at once.
@@ -1175,7 +1211,7 @@ extension AppState {
                 return .failed(AppLocalization.string("Conduit could not open the requested voice profile."))
             }
         }
-        guard isConnected else { return .deferred }
+        guard isConnected, stillTargetsBotChat?() != false else { return .deferred }
         if voiceConversationController.hasLiveVoiceSession, !startsFreshConversation {
             // Another Voice presentation is attaching to the existing logical
             // conversation (the sheet presentation is the caller's job): no
@@ -1201,7 +1237,7 @@ extension AppState {
         }
         await refreshVoiceCapabilities()
         voiceStartRefreshEndedForTesting?()
-        guard widgetLease?.isCurrent != false else { return .deferred }
+        guard widgetLease?.isCurrent != false, stillTargetsBotChat?() != false else { return .deferred }
         // The card answered elsewhere (or another chat opened) during the
         // refresh: the turn writes again, and a running reply refuses
         // Classic as above.

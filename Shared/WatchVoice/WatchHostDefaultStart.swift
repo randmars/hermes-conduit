@@ -7,6 +7,19 @@ struct WatchHostDefaultStart {
     static let phoneContextWait: TimeInterval = 3
     private static let requestKey = "watchHostDefaultRequest"
     private static let replyKey = "watchHostDefaultReply"
+    private static let reservationKey = "watchHostDefaultReservation"
+
+    /// Only starts that used a recommendation carry its reservation.
+    /// Explicit modes and the old/unreachable phone fallback use the old wire.
+    static func encodeStart(_ message: WatchVoiceWire.Message, reservation: UUID?) -> [String: Any] {
+        var payload = WatchVoiceWire.encode(message)
+        if let reservation { payload[reservationKey] = reservation.uuidString }
+        return payload
+    }
+
+    static func reservationID(_ message: [String: Any]) -> UUID? {
+        (message[reservationKey] as? String).flatMap(UUID.init(uuidString:))
+    }
     let id = UUID()
 
     private struct Reply: Codable {
