@@ -21,19 +21,15 @@ enum WatchHostDefaultStart {
     static func shouldWaitBeforeCapture(
         userChoseEngine: Bool,
         hostDefaultKnown: Bool,
-        phoneContextSettled: Bool,
         waitExpired: Bool
     ) -> Bool {
-        if userChoseEngine || hostDefaultKnown || phoneContextSettled || waitExpired {
-            return false
-        }
-        return true
+        !userChoseEngine && !hostDefaultKnown && !waitExpired
     }
 
-    /// Any decoded phone context ends the wait. Missing `defaultLocalLive`
-    /// means an older iPhone app, which keeps Gemini as before.
-    static func phoneContextSettlesWait(contextPresent: Bool) -> Bool {
-        contextPresent
+    /// A decoded context can precede the iPhone's status response. Only a
+    /// real true/false settles the preference; absent/older context times out.
+    static func phoneContextSettlesWait(_ context: WatchPhoneContext?) -> Bool {
+        context?.defaultLocalLive != nil
     }
 
     /// Engine raw value once the host says whether Local Live is the default.

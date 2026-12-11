@@ -95,16 +95,10 @@ final class WatchLink: ObservableObject {
         applyHostDefaultFromPhoneContext(context)
     }
 
-    /// Host default when the iPhone sent one; otherwise settle the Watch's
-    /// cold-start wait so an older phone (or a context without the field)
-    /// still unblocks start-on-open.
     private func applyHostDefaultFromPhoneContext(_ context: WatchPhoneContext?) {
-        guard let context else { return }
-        if let defaultsToLocalLive = context.defaultLocalLive {
-            WatchVoiceCall.shared.applyHostDefaultLocalLive(defaultsToLocalLive)
-        } else {
-            WatchVoiceCall.shared.phoneHostDefaultContextSettled()
-        }
+        guard WatchHostDefaultStart.phoneContextSettlesWait(context),
+              let defaultsToLocalLive = context?.defaultLocalLive else { return }
+        WatchVoiceCall.shared.applyHostDefaultLocalLive(defaultsToLocalLive)
     }
 
     fileprivate func reachabilityChanged(_ reachable: Bool) {

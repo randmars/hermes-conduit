@@ -1424,7 +1424,6 @@ extension HermesVoiceGatewayTimeoutTests {
             WatchHostDefaultStart.shouldWaitBeforeCapture(
                 userChoseEngine: false,
                 hostDefaultKnown: false,
-                phoneContextSettled: false,
                 waitExpired: false
             ),
             "First launch waits for the iPhone before start-on-open"
@@ -1433,7 +1432,6 @@ extension HermesVoiceGatewayTimeoutTests {
             WatchHostDefaultStart.shouldWaitBeforeCapture(
                 userChoseEngine: true,
                 hostDefaultKnown: false,
-                phoneContextSettled: false,
                 waitExpired: false
             ),
             "An explicit engine pick starts at once"
@@ -1442,33 +1440,14 @@ extension HermesVoiceGatewayTimeoutTests {
             WatchHostDefaultStart.shouldWaitBeforeCapture(
                 userChoseEngine: false,
                 hostDefaultKnown: true,
-                phoneContextSettled: false,
                 waitExpired: false
             ),
             "A remembered host default from a prior launch starts at once"
         )
-        XCTAssertTrue(
-            WatchHostDefaultStart.phoneContextSettlesWait(contextPresent: true),
-            "Any phone context ends the wait"
-        )
-        XCTAssertFalse(
-            WatchHostDefaultStart.phoneContextSettlesWait(contextPresent: false),
-            "No context yet keeps the wait open"
-        )
         XCTAssertFalse(
             WatchHostDefaultStart.shouldWaitBeforeCapture(
                 userChoseEngine: false,
                 hostDefaultKnown: false,
-                phoneContextSettled: true,
-                waitExpired: false
-            ),
-            "An older iPhone's context (no defaultLocalLive) ends the wait"
-        )
-        XCTAssertFalse(
-            WatchHostDefaultStart.shouldWaitBeforeCapture(
-                userChoseEngine: false,
-                hostDefaultKnown: false,
-                phoneContextSettled: false,
                 waitExpired: true
             ),
             "A silent phone falls back when the wait expires"
@@ -1490,11 +1469,14 @@ extension HermesVoiceGatewayTimeoutTests {
             WatchPhoneContext.decode([WatchPhoneContext.key: older])?.defaultLocalLive,
             "An older iPhone app names no host default"
         )
-        XCTAssertTrue(
+        XCTAssertFalse(
             WatchHostDefaultStart.phoneContextSettlesWait(
-                contextPresent: WatchPhoneContext.decode([WatchPhoneContext.key: older]) != nil
-            )
+                WatchPhoneContext.decode([WatchPhoneContext.key: older])
+            ),
+            "An old or not-yet-populated phone context must not release capture ahead of the actual default"
         )
+        XCTAssertTrue(WatchHostDefaultStart.phoneContextSettlesWait(on))
+        XCTAssertTrue(WatchHostDefaultStart.phoneContextSettlesWait(off))
     }
 
 }

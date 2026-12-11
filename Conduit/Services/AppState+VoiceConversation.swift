@@ -803,7 +803,7 @@ extension AppState {
         await refreshLocalLiveServerDefault(profile: profile)
     }
 
-    private func refreshLocalLiveServerDefault(profile: String) async {
+    func refreshLocalLiveServerDefault(profile: String) async {
         guard isConnected, let bridge = dashboardTicketBridge else { return }
         let requester = voiceCapabilityRequesterForTesting ?? bridge
         let path = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: profile,
