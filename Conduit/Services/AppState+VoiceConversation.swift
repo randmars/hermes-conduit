@@ -786,18 +786,34 @@ extension AppState {
         defaults.bool(forKey: voicePreferencesKey(profile: profile, gateway: gateway) + ".modeChosen")
     }
 
-    func markVoiceModeChosen(profile: String? = nil) {
+    func markVoiceModeChosen(profile: String? = nil, gateway: String? = nil) {
         let target = profile ?? activeProfile
-        guard !hasVoiceModeChoice(profile: target) else { return }
+        guard !hasVoiceModeChoice(profile: target, gateway: gateway) else { return }
         objectWillChange.send()
-        defaults.set(true, forKey: voicePreferencesKey(profile: target) + ".modeChosen")
+        defaults.set(true, forKey: voicePreferencesKey(profile: target, gateway: gateway) + ".modeChosen")
     }
 
-    func inheritsHostVoiceDefault(profile: String) -> Bool {
-        let preferences = loadVoiceProfilePreferences(profile: profile)
-        return !hasVoiceModeChoice(profile: profile)
+    func inheritsHostVoiceDefault(profile: String, gateway: String? = nil) -> Bool {
+        let preferences = loadVoiceProfilePreferences(profile: profile, gateway: gateway)
+        return !hasVoiceModeChoice(profile: profile, gateway: gateway)
             && !preferences.localLiveEnabled && !preferences.gptLiveEnabled && !preferences.grokLiveEnabled
             && !preferences.geminiLiveEnabled && !preferences.qwenLiveEnabled
+    }
+
+    /// Saves an explicit tap on the current inherited mode. Nothing about
+    /// the running engine changes; only the next call stops inheriting.
+    func pinInheritedVoiceMode(_ choice: VoiceModeChoice, profile: String, gateway: String) -> Bool {
+        guard inheritsHostVoiceDefault(profile: profile, gateway: gateway) else { return false }
+        let defaultsToLocal = localLiveServerDefault(profile: profile, gateway: gateway)
+        guard choice == (defaultsToLocal ? .local : .classic) else { return false }
+        if defaultsToLocal {
+            var preferences = loadVoiceProfilePreferences(profile: profile, gateway: gateway)
+            preferences.localLiveAgent = true
+            preferences.localLiveEnabled = true
+            saveVoiceProfilePreferences(preferences, profile: profile, gateway: gateway)
+        }
+        markVoiceModeChosen(profile: profile, gateway: gateway)
+        return true
     }
 
     func resolveLocalLiveServerDefaultIfNeeded(profile: String, hostDefaultProfile: String? = nil, forOutgoingCall: Bool = false) async {
@@ -1789,9 +1805,9 @@ extension AppState {
         loadVoiceProfilePreferences(profile: activeProfile)
     }
 
-    func saveVoiceProfilePreferences(_ preferences: VoiceProfilePreferences, profile: String) {
+    func saveVoiceProfilePreferences(_ preferences: VoiceProfilePreferences, profile: String, gateway: String? = nil) {
         guard let data = try? JSONEncoder().encode(preferences) else { return }
-        defaults.set(data, forKey: voicePreferencesKey(profile: profile))
+        defaults.set(data, forKey: voicePreferencesKey(profile: profile, gateway: gateway))
     }
 
     /// The active profile's Voice preferences as stored, for the

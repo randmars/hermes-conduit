@@ -1718,7 +1718,12 @@ final class CarPlayVoiceCoordinator {
         returnToVoiceScreen()
         let appState = lastBoundAppState ?? appStateProvider()
         if mode == listedVoiceMode(in: appState) {
-            guard farAgent == nil else { return }
+            if let far = farAgent, let dashboardID = far.dashboardID {
+                if appState.pinInheritedVoiceModeOnFarDashboard(mode.choice, dashboardID: dashboardID, profile: far.profile) {
+                    callNavigationRevision &+= 1
+                }
+                return
+            }
             // A shown recommendation is not a saved choice yet. Keep the
             // existing Classic hands-free option if it is what is listed.
             if appState.inheritsHostVoiceDefault(profile: appState.activeProfile) {

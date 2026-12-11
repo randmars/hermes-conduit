@@ -279,8 +279,14 @@ extension AppState {
         let profile = Self.farCallProfile(profile)
         // Classic voice there talks through the chat on screen: no far start.
         guard let engine = configuredLiveVoiceEngine(profile: profile, gateway: gateway) else { return nil }
-        let preferences = loadVoiceProfilePreferences(profile: profile, gateway: gateway)
-        return VoiceModeChoice(engine: engine, localAgent: preferences.localLiveAgent)
+        return VoiceModeChoice(engine: engine, localAgent: usesLocalLiveAgent(profile: profile, gateway: gateway))
+    }
+
+    /// Pins the selected row by address, without handing over the kept
+    /// socket, switching the dashboard on screen, or ending its call.
+    func pinInheritedVoiceModeOnFarDashboard(_ choice: VoiceModeChoice, dashboardID: UUID, profile: String) -> Bool {
+        guard let gateway = farCallGateway(dashboardID) else { return false }
+        return pinInheritedVoiceMode(choice, profile: Self.farCallProfile(profile), gateway: gateway)
     }
 
     /// A Siri launch or screen question naming another combined
