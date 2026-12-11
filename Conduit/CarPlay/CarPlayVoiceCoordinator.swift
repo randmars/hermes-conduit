@@ -1959,7 +1959,7 @@ final class CarPlayVoiceCoordinator {
         let start = Task { @MainActor [weak self] in
             await previous?.value
             guard let self else { return }
-            func isWanted() -> Bool {
+            @MainActor func isWanted() -> Bool {
                 self.isCurrent(generation) && self.isConnected && self.callNavigationRevision == navigation
                     && (!endCallsOff || (self.voiceStartRequest == request && self.driverStartRequest == driver))
             }
