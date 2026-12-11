@@ -167,20 +167,15 @@ extension AppState {
     /// connect and profile switch, and when the Watch first sends its call
     /// token.
     func refreshWatchCallVoices() async {
-        // The Watch's default is independent of the iPhone's saved mode and
-        // may belong to a different profile from the active iPhone chat.
-        async let hostDefault: Void = refreshLocalLiveServerDefault(profile: handsFreeProfile)
         // Without a call token the Watch still hears whether this host has
         // the Conduit plugin its voices all need (watchContextVoices).
         guard PushNotificationService.shared.watchVoIPToken != nil else {
-            await hostDefault
             shareWatchCallVoices()
             return
         }
         let scope = hermesCallsKey(profile: handsFreeProfile)
         rescopeWatchCallVoices()
         guard supportsHermesCalls else {
-            await hostDefault
             shareWatchCallVoices()
             return
         }
@@ -192,7 +187,6 @@ extension AppState {
         let checks: [(WatchCallVoices.Voice, Bool?)] = [
             (.geminiLive, await gemini), (.qwenLive, await qwen), (.gptLive, await gpt), (.grokLive, await grok), (.localLive, await localLive),
         ]
-        await hostDefault
         // Another server or profile by now: these say nothing about it.
         guard scope == hermesCallsKey(profile: handsFreeProfile) else { return }
         var voices = PushNotificationService.shared.watchCallVoices
@@ -270,8 +264,7 @@ extension AppState {
             notificationsEncryption: Self.watchNotificationsEncryption(activeDashboardID.flatMap(notificationsEncryption(of:))),
             pluginAsk: PluginUpdateAsk.managedAsk,
             ringtone: HermesRingtoneStore().forAll.rawValue,
-            botRingtones: HermesRingtoneStore().bots,
-            defaultLocalLive: knownLocalLiveServerDefault(profile: handsFreeProfile)
+            botRingtones: HermesRingtoneStore().bots
         ))
     }
 

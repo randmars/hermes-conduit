@@ -1,39 +1,37 @@
-//
-//  WatchHostDefaultStart.swift
-//  Conduit and the Conduit Watch app
-//
-//  Cold-start gate for the host's Local Live default on the Watch: an
-//  unconfigured Watch must not open the microphone until the iPhone's
-//  phone context arrives (or a short wait ends), so start-on-open does not
-//  race Gemini in before `defaultLocalLive` is applied.
-//
-
 import Foundation
 
-/// When a Watch call may start relative to the iPhone's host-default context.
-enum WatchHostDefaultStart {
-    /// How long start-on-open / start waits for the iPhone's context on a
-    /// first launch before falling back to Gemini (older phone or none).
+/// An unset Watch asks the phone for the current hands-free target's default
+/// on each new call. Application context (even newly delivered) is just a
+/// cached snapshot and can never authorize capture.
+struct WatchHostDefaultStart {
     static let phoneContextWait: TimeInterval = 3
+    private static let requestKey = "watchHostDefaultRequest"
+    private static let replyKey = "watchHostDefaultReply"
+    let id = UUID()
 
-    /// Capture must wait: no user pick, no remembered host default, and the
-    /// phone context (or the wait's end) has not settled yet.
-    static func shouldWaitBeforeCapture(
-        userChoseEngine: Bool,
-        hostDefaultKnown: Bool,
-        waitExpired: Bool
-    ) -> Bool {
-        !userChoseEngine && !hostDefaultKnown && !waitExpired
+    private struct Reply: Codable {
+        let id: UUID
+        let defaultsToLocalLive: Bool
     }
 
-    /// A decoded context can precede the iPhone's status response. Only a
-    /// real true/false settles the preference; absent/older context times out.
-    static func phoneContextSettlesWait(_ context: WatchPhoneContext?) -> Bool {
-        context?.defaultLocalLive != nil
+    var request: [String: Any] { [Self.requestKey: id.uuidString] }
+
+    static func requestID(_ message: [String: Any]) -> UUID? {
+        (message[requestKey] as? String).flatMap(UUID.init(uuidString:))
     }
 
-    /// Engine raw value once the host says whether Local Live is the default.
-    static func engineRawValue(defaultsToLocalLive: Bool) -> String {
-        defaultsToLocalLive ? "localLive" : "geminiLive"
+    static func reply(to id: UUID, defaultsToLocalLive: Bool) -> [String: Any] {
+        guard let data = try? JSONEncoder().encode(Reply(id: id, defaultsToLocalLive: defaultsToLocalLive)) else { return [:] }
+        return [replyKey: data]
+    }
+
+    /// Nil keeps capture pending. With no current reply at the deadline,
+    /// use the pre-feature fallback, not an old recommendation.
+    func engineRawValue(reply: [String: Any], timedOut: Bool = false) -> String? {
+        if let data = reply[Self.replyKey] as? Data,
+           let answer = try? JSONDecoder().decode(Reply.self, from: data), answer.id == id {
+            return answer.defaultsToLocalLive ? "localLive" : "geminiLive"
+        }
+        return timedOut ? "geminiLive" : nil
     }
 }

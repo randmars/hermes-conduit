@@ -62,6 +62,17 @@ final class WatchLink: ObservableObject {
         }
     }
 
+    /// A live request, not WatchConnectivity's cached application context.
+    @discardableResult
+    func requestHostDefault(_ lookup: WatchHostDefaultStart, reply: @escaping ([String: Any]) -> Void) -> Bool {
+        let session = WCSession.default
+        guard session.activationState == .activated else { return false }
+        session.sendMessage(lookup.request, replyHandler: { result in
+            WatchVoiceMain.async { reply(result) }
+        }, errorHandler: { _ in }) // The call's bounded timer handles an unreachable phone.
+        return true
+    }
+
     /// Queues a control message for whenever the iPhone app can take it,
     /// reachable or not. In order, after anything queued before it. False
     /// if the session isn't active, so nothing was queued.
@@ -81,7 +92,7 @@ final class WatchLink: ObservableObject {
         phoneContext = WatchPhoneContext.decode(session.receivedApplicationContext) ?? phoneContext
         HermesWatchCalls.keepMainProfileNames(phoneContext)
         HermesWatchCalls.keepRingtones(phoneContext)
-        applyHostDefaultFromPhoneContext(phoneContext)
+        WatchVoiceCall.shared.requestPendingHostDefault()
         WatchCallLog.shared.note("linkActivated", ["reachable": session.isReachable, "companionInstalled": session.isCompanionAppInstalled])
         // Lines that waited for the link, some from a previous run.
         WatchCallLog.shared.sendBatch()
@@ -92,13 +103,6 @@ final class WatchLink: ObservableObject {
         phoneContext = context
         HermesWatchCalls.keepMainProfileNames(context)
         HermesWatchCalls.keepRingtones(context)
-        applyHostDefaultFromPhoneContext(context)
-    }
-
-    private func applyHostDefaultFromPhoneContext(_ context: WatchPhoneContext?) {
-        guard WatchHostDefaultStart.phoneContextSettlesWait(context),
-              let defaultsToLocalLive = context?.defaultLocalLive else { return }
-        WatchVoiceCall.shared.applyHostDefaultLocalLive(defaultsToLocalLive)
     }
 
     fileprivate func reachabilityChanged(_ reachable: Bool) {

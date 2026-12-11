@@ -1415,68 +1415,33 @@ extension HermesVoiceGatewayTimeoutTests {
 
     // MARK: Watch cold-start Local Live host default
 
-    /// First launch with no pick and no remembered host default must not
-    /// open capture until the iPhone's context arrives; explicit picks and
-    /// a prior host default do not wait; older phones and a silent phone
-    /// fall back after the wait.
-    func testWatchColdStartWaitsForHostDefaultBeforeCapture() {
-        XCTAssertTrue(
-            WatchHostDefaultStart.shouldWaitBeforeCapture(
-                userChoseEngine: false,
-                hostDefaultKnown: false,
-                waitExpired: false
-            ),
-            "First launch waits for the iPhone before start-on-open"
-        )
-        XCTAssertFalse(
-            WatchHostDefaultStart.shouldWaitBeforeCapture(
-                userChoseEngine: true,
-                hostDefaultKnown: false,
-                waitExpired: false
-            ),
-            "An explicit engine pick starts at once"
-        )
-        XCTAssertFalse(
-            WatchHostDefaultStart.shouldWaitBeforeCapture(
-                userChoseEngine: false,
-                hostDefaultKnown: true,
-                waitExpired: false
-            ),
-            "A remembered host default from a prior launch starts at once"
-        )
-        XCTAssertFalse(
-            WatchHostDefaultStart.shouldWaitBeforeCapture(
-                userChoseEngine: false,
-                hostDefaultKnown: false,
-                waitExpired: true
-            ),
-            "A silent phone falls back when the wait expires"
-        )
-        XCTAssertEqual(WatchHostDefaultStart.engineRawValue(defaultsToLocalLive: true), "localLive")
-        XCTAssertEqual(WatchHostDefaultStart.engineRawValue(defaultsToLocalLive: false), "geminiLive")
-        XCTAssertEqual(WatchHostDefaultStart.phoneContextWait, 3, accuracy: 0.001)
+    func testWatchWaitingForCurrentLocalDefaultIgnoresPriorClassicReply() {
+        assertWatchWaitsForCurrentDefault(previous: false, current: true, engine: "localLive")
     }
 
-    /// The iPhone shares host `voice.local_live.default`; an older context
-    /// without the field still decodes and leaves it nil.
-    func testWatchPhoneContextCarriesHostDefaultLocalLive() throws {
-        let on = WatchPhoneContext(callsRing: true, defaultLocalLive: true)
-        XCTAssertEqual(WatchPhoneContext.decode(on.encoded())?.defaultLocalLive, true)
-        let off = WatchPhoneContext(callsRing: true, defaultLocalLive: false)
-        XCTAssertEqual(WatchPhoneContext.decode(off.encoded())?.defaultLocalLive, false)
-        let older = try JSONEncoder().encode(WatchPhoneContext(voices: [:], callsRing: true))
-        XCTAssertNil(
-            WatchPhoneContext.decode([WatchPhoneContext.key: older])?.defaultLocalLive,
-            "An older iPhone app names no host default"
-        )
-        XCTAssertFalse(
-            WatchHostDefaultStart.phoneContextSettlesWait(
-                WatchPhoneContext.decode([WatchPhoneContext.key: older])
-            ),
-            "An old or not-yet-populated phone context must not release capture ahead of the actual default"
-        )
-        XCTAssertTrue(WatchHostDefaultStart.phoneContextSettlesWait(on))
-        XCTAssertTrue(WatchHostDefaultStart.phoneContextSettlesWait(off))
+    func testWatchWaitingForCurrentClassicDefaultIgnoresPriorLocalReply() {
+        assertWatchWaitsForCurrentDefault(previous: true, current: false, engine: "geminiLive")
+    }
+
+    private func assertWatchWaitsForCurrentDefault(previous: Bool, current: Bool, engine: String) {
+        let old = WatchHostDefaultStart()
+        let currentCall = WatchHostDefaultStart()
+        XCTAssertEqual(WatchHostDefaultStart.requestID(currentCall.request), currentCall.id)
+        let cachedContext = WatchPhoneContext(activeDashboardID: "previous").encoded()
+        XCTAssertNil(currentCall.engineRawValue(reply: cachedContext), "Cached delivery must not open capture")
+        let staleReply = WatchHostDefaultStart.reply(to: old.id, defaultsToLocalLive: previous)
+        XCTAssertNil(currentCall.engineRawValue(reply: staleReply), "The last call's response must not open capture")
+        let freshReply = WatchHostDefaultStart.reply(to: currentCall.id, defaultsToLocalLive: current)
+        XCTAssertEqual(currentCall.engineRawValue(reply: freshReply), engine)
+    }
+
+    func testWatchHostDefaultTimesOutWithoutRememberingThePreviousEngine() {
+        let old = WatchHostDefaultStart()
+        let current = WatchHostDefaultStart()
+        let oldLocal = WatchHostDefaultStart.reply(to: old.id, defaultsToLocalLive: true)
+        XCTAssertNil(current.engineRawValue(reply: [:]), "An older iPhone's empty reply must not open capture yet")
+        XCTAssertEqual(current.engineRawValue(reply: oldLocal, timedOut: true), "geminiLive")
+        XCTAssertEqual(WatchHostDefaultStart.phoneContextWait, 3, accuracy: 0.001)
     }
 
 }

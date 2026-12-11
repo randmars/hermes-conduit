@@ -764,11 +764,7 @@ extension AppState {
     /// Whether `profile` should start Local Live from the host setting when
     /// the user has not picked a mode on this device.
     func localLiveServerDefault(profile: String, gateway: String? = nil) -> Bool {
-        knownLocalLiveServerDefault(profile: profile, gateway: gateway) == true
-    }
-
-    func knownLocalLiveServerDefault(profile: String, gateway: String? = nil) -> Bool? {
-        localLiveServerDefaultByProfile[voicePreferencesKey(profile: profile, gateway: gateway)]
+        localLiveServerDefaultByProfile[voicePreferencesKey(profile: profile, gateway: gateway)] == true
     }
 
     /// Records the host's `voice.local_live.default` from a status read.
@@ -778,7 +774,6 @@ extension AppState {
         localLiveServerDefaultByProfile[key] = defaultsToLocalLive
         if previous != defaultsToLocalLive {
             objectWillChange.send()
-            if profile == handsFreeProfile { shareWatchCallVoices() }
         }
     }
 
@@ -804,20 +799,44 @@ extension AppState {
     }
 
     func refreshLocalLiveServerDefault(profile: String) async {
-        guard isConnected, let bridge = dashboardTicketBridge else { return }
+        let gateway = connection?.baseUrl
+        guard let value = await readLocalLiveServerDefault(profile: profile), gateway == connection?.baseUrl else { return }
+        noteLocalLiveServerDefault(value, profile: profile, gateway: gateway)
+    }
+
+    /// Read the target the Watch is starting on, not the last host that
+    /// shared application context. A switch during the read invalidates it.
+    func resolveWatchHostDefault() async -> Bool? {
+        guard await connectForWatchDirectCall(timeout: .seconds(2)) else { return nil }
+        for _ in 0..<2 {
+            let dashboard = activeDashboardID
+            let profile = handsFreeProfile
+            let bridge = dashboardTicketBridge
+            let value = await readLocalLiveServerDefault(profile: profile)
+            guard !Task.isCancelled else { return nil }
+            if dashboard == activeDashboardID, profile == handsFreeProfile, bridge === dashboardTicketBridge {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private func readLocalLiveServerDefault(profile: String) async -> Bool? {
+        guard isConnected, let bridge = dashboardTicketBridge else { return nil }
         let requester = voiceCapabilityRequesterForTesting ?? bridge
         let path = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: profile,
                                              parameter: notifierPlugin.dashboardProfileParameter)
+        let value: Bool
         do {
             let response = try await requester.requestJSON(path: path, method: "GET", body: nil)
-            guard !Task.isCancelled, bridge === dashboardTicketBridge, isConnected else { return }
-            noteLocalLiveServerDefault(SpeechServerVoiceStatus.serverDefault(response), profile: profile)
+            value = SpeechServerVoiceStatus.serverDefault(response)
         } catch let error as DashboardTicketBridgeError where GeminiLiveTokenClient.isMissingRoute(error) {
-            guard !Task.isCancelled, bridge === dashboardTicketBridge, isConnected else { return }
-            noteLocalLiveServerDefault(false, profile: profile)
+            value = false
         } catch {
-            // A transient failure doesn't erase a known host preference.
+            return nil // Transient failure is not a confirmed Classic default.
         }
+        guard !Task.isCancelled, bridge === dashboardTicketBridge, isConnected else { return nil }
+        return value
     }
 
     /// The mode a voice screen's call is in, for its mode menu: the engine

@@ -153,6 +153,16 @@ private final class PhoneWatchSessionProxy: NSObject, WCSessionDelegate {
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        if let id = WatchHostDefaultStart.requestID(message) {
+            WatchVoiceMain.async {
+                Task { @MainActor in
+                    let state = AppStateRuntimeRegistry.shared.appState
+                    guard let value = await state.resolveWatchHostDefault() else { replyHandler([:]); return }
+                    replyHandler(WatchHostDefaultStart.reply(to: id, defaultsToLocalLive: value))
+                }
+            }
+            return
+        }
         guard let decoded = WatchVoiceWire.decode(message) else {
             replyHandler([:])
             return

@@ -1236,9 +1236,42 @@ extension VoiceConversationControllerTests {
 extension AppStateVoiceCapabilityTests {
     private final class LocalDefaultRequester: VoiceConfigurationRequesting {
         var paths: [String] = []
+        var response: ((String) -> Bool)?
         func requestJSON(path: String, method: String, body: [String: Any]?) async throws -> [String: Any] {
             paths.append(path)
-            return ["default": true]
+            return ["default": response?(path) ?? true]
+        }
+    }
+
+    func testWatchHostDefaultRereadsAfterHandsFreeTargetChanges() async {
+        for previous in [false, true] {
+            let appState = AppState(defaults: makeScratchDefaults("WatchDefaultSwitch-\(previous)"), loadSavedConnection: false)
+            appState.connection = HermesConnection(baseUrl: "https://example.com", ticket: "test-ticket")
+            appState.isConnected = true
+            appState.activeProfile = "old"
+            appState.installVoiceCapabilityStateForTesting(
+                bridge: DashboardTicketBridge(baseURL: "https://example.com"),
+                snapshot: VoiceCapabilitySnapshot(isGatewayConnected: true, supportsTranscription: false, supportsSpeech: false, unavailableReason: nil),
+                isVoiceEnabled: false,
+                transcriptionMode: .hermes,
+                appleSpeechAvailability: .ready(localeIdentifier: "en-US")
+            )
+            let requester = LocalDefaultRequester()
+            let path = SpeechServerSpeechStream.statusPath
+            let parameter = appState.notifierPlugin.dashboardProfileParameter
+            let oldPath = DashboardPath.withProfile(path, profile: "old", parameter: parameter)
+            let currentPath = DashboardPath.withProfile(path, profile: "current", parameter: parameter)
+            requester.response = { [weak appState] path in
+                if path == oldPath {
+                    appState?.activeProfile = "current"
+                    return previous
+                }
+                return !previous
+            }
+            appState.voiceCapabilityRequesterForTesting = requester
+            let result = await appState.resolveWatchHostDefault()
+            XCTAssertEqual(requester.paths, [oldPath, currentPath])
+            XCTAssertEqual(result, !previous, "A reply for the previous target must not select the engine")
         }
     }
 
