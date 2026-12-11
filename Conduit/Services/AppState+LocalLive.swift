@@ -19,8 +19,10 @@ extension AppState {
 
     /// The same for `profile`, which a call from Hermes and the voice start
     /// it asks for both read, so they pick the same voice.
-    func usesLocalLiveAgent(profile: String) -> Bool {
-        loadVoiceProfilePreferences(profile: profile).localLiveAgent
+    func usesLocalLiveAgent(profile: String, gateway: String? = nil, hostDefaultProfile: String? = nil) -> Bool {
+        let preferences = loadVoiceProfilePreferences(profile: profile, gateway: gateway)
+        if preferences.localLiveEnabled { return preferences.localLiveAgent }
+        return configuredLiveVoiceEngine(profile: profile, gateway: gateway, hostDefaultProfile: hostDefaultProfile) == .localLive
     }
 
     func setLocalLiveAgent(_ agent: Bool) {
@@ -99,6 +101,7 @@ extension AppState {
     }
 
     func setLocalLiveEnabled(_ enabled: Bool) {
+        markVoiceModeChosen()
         var preferences = loadVoiceProfilePreferences(profile: activeProfile)
         let othersOn = preferences.qwenLiveEnabled || preferences.geminiLiveEnabled || preferences.gptLiveEnabled || preferences.grokLiveEnabled
         guard preferences.localLiveEnabled != enabled || (enabled && othersOn) else { return }
@@ -163,7 +166,7 @@ extension AppState {
     /// Opens Local Live instead of the other voice modes, which (with Read
     /// Aloud) are closed first so they never share the audio session.
     @discardableResult
-    func openLocalLiveConversation(attachingTo thread: VoiceThreadTarget? = nil, initialCaptureAuthorization: WidgetInitialCaptureAuthorization? = nil) -> Bool {
+    func openLocalLiveConversation(attachingTo thread: VoiceThreadTarget? = nil, hostDefaultProfile: String? = nil, initialCaptureAuthorization: WidgetInitialCaptureAuthorization? = nil) -> Bool {
         guard isConnected else { return false }
         messageReadAloudController.stop()
         if showVoiceSheet { closeVoiceConversation() }
@@ -184,7 +187,7 @@ extension AppState {
             voiceBackgroundJobSupervisor.attachLiveThread(thread)
             localLiveTurns.reset()
             localLiveOwnChat = nil
-            beginVoiceCallRecording(engine: .localLive)
+            beginVoiceCallRecording(engine: .localLive, hostDefaultProfile: hostDefaultProfile)
             CarPlayVoiceCoordinator.shared.conversationStartingOnPhone(in: self)
             let waited = liveCallOpens(.localLive)
             Task {

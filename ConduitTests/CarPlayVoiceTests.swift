@@ -3528,7 +3528,7 @@ final class HeldOnceVoiceConfigRequester: VoiceConfigurationRequesting {
     var isHolding: Bool { held != nil }
 
     func requestJSON(path: String, method: String, body: [String: Any]?) async throws -> [String: Any] {
-        if !didHold {
+        if !didHold, path.split(separator: "?").first != Substring(SpeechServerSpeechStream.statusPath) {
             didHold = true
             await withCheckedContinuation { held = $0 }
         }
@@ -3538,6 +3538,196 @@ final class HeldOnceVoiceConfigRequester: VoiceConfigurationRequesting {
     func release() {
         held?.resume()
         held = nil
+    }
+}
+
+@MainActor
+final class CarPlayHostVoiceDefaultTests: XCTestCase {
+    private func makeHarness() -> CarPlayVoiceCoordinatorTests.Harness {
+        let harness = CarPlayVoiceCoordinatorTests.makeSharedHarness()
+        addTeardownBlock { [defaults = harness.defaults, suite = harness.defaultsSuiteName] in
+            defaults.removePersistentDomain(forName: suite)
+        }
+        return harness
+    }
+
+    func testWarmListenUsesLocalLiveOnTheFirstTapAfterActivation() async {
+        let harness = makeHarness()
+        let state = harness.appState
+        let requester = CarPlayLocalLiveDefaultRequester(defaultsToLocalLive: true)
+        state.voiceCapabilityRequesterForTesting = requester
+        state.noteLocalLiveServerDefault(false, profile: state.activeProfile)
+        let local = installCarPlayLocalLiveStub(in: state)
+        harness.coordinator.handleConnect(harness.spy)
+        defer { state.closeLocalLiveConversation(); harness.coordinator.handleDisconnect() }
+
+        await harness.coordinator.performStartListeningTurn(generation: harness.coordinator.connectionGeneration)
+
+        XCTAssertGreaterThan(requester.statusReads, 0)
+        XCTAssertEqual(harness.coordinator.observedVoiceMode, .localLive)
+        XCTAssertTrue(state.isLocalLiveActive)
+        XCTAssertEqual(local.started, 1)
+        XCTAssertEqual(harness.capture.startCount, 0)
+
+        // A background refresh can discover rollback before the user ends
+        // the current call. The next tap attaches; it does not start Classic.
+        let reads = requester.statusReads
+        state.noteLocalLiveServerDefault(false, profile: state.activeProfile)
+        await harness.coordinator.performStartListeningTurn(generation: harness.coordinator.connectionGeneration)
+        XCTAssertEqual(requester.statusReads, reads)
+        XCTAssertEqual(local.started, 1)
+        XCTAssertEqual(harness.capture.startCount, 0)
+    }
+
+    private func installCarPlayLocalLiveStub(in state: AppState) -> FakeGeminiLiveSessionControl {
+        let local = FakeGeminiLiveSessionControl()
+        state.localLiveController = GeminiLiveConversationController(
+            makeSession: { local },
+            availability: { try await FakeGeminiLiveTokens().availability() },
+            tools: GeminiLiveToolBridge(supervisor: state.voiceBackgroundJobSupervisor),
+            input: FakeGeminiLiveInput(), output: FakeGeminiLiveOutput(),
+            headsetMute: HeadsetMicrophoneMute(system: FakeSystemInputMute())
+        )
+        state.localLiveControllerCreated = true
+        return local
+    }
+
+    func testCarPlayPinsInheritedLocalLiveOnTheKeptDashboardAcrossRollback() async throws {
+        let harness = makeHarness()
+        let state = harness.appState
+        let car = harness.coordinator
+        let profile = state.activeProfile // Same profile name on both hosts.
+        let workspaceURL = try XCTUnwrap(state.connection?.baseUrl)
+        let workspace = SavedDashboard(id: UUID(), label: "Workspace", normalizedURL: workspaceURL, combined: true)
+        let target = SavedDashboard(id: UUID(), label: "Called", normalizedURL: "https://127.0.0.1:1", combined: true)
+        state.savedDashboardRegistry = SavedDashboardRegistry(activeDashboardID: workspace.id, dashboards: [workspace, target])
+        state.profiles = [profile]
+        let connection = HermesConnection(baseUrl: target.normalizedURL, ticket: "test-ticket")
+        let transport = ClarifyFakeTransport()
+        let socket = ClarifyFakeSocket()
+        socket.refusesEveryRequest = true
+        transport.nextSocket = { socket }
+        let client = HermesClient(connection: connection, profile: profile, transportFactory: { transport })
+        transport.open(socket)
+        try await client.connect()
+        let bridge = DashboardTicketBridge(baseURL: target.normalizedURL, dashboardID: target.id)
+        state.keptDashboardRuntimes[target.id] = KeptDashboardRuntime(client: client, bridge: bridge, connection: connection, keptAt: Date())
+        state.combinedDashboardChats[target.id] = CombinedDashboardChats(
+            bridge: ObjectIdentifier(bridge), profiles: [profile], sessions: [], at: Date()
+        )
+        let requester = CarPlayLocalLiveDefaultRequester(defaultsToLocalLive: false)
+        state.voiceCapabilityRequesterForTesting = requester
+        let local = installCarPlayLocalLiveStub(in: state)
+        state.applyVoiceMode(.classic)
+        let workspacePreferences = state.activeProfileVoicePreferences
+        state.noteLocalLiveServerDefault(true, profile: profile, gateway: target.normalizedURL)
+        XCTAssertEqual(state.voiceModeOnFarDashboard(target.id, profile: profile), .local)
+        XCTAssertFalse(state.loadVoiceProfilePreferences(profile: profile, gateway: target.normalizedURL).localLiveEnabled)
+
+        car.handleConnect(harness.spy)
+        defer {
+            state.closeLocalLiveConversation()
+            car.handleDisconnect()
+            state.dropAllKeptDashboardRuntimes()
+            client.disconnect()
+        }
+        car.showVoiceOptions()
+        let agent = CarPlayAgent(dashboardID: target.id, profile: profile)
+        let index = try XCTUnwrap(CarPlayVoiceCoordinator.agents(in: state).firstIndex(of: agent))
+        car.selectAgent(at: index)
+        XCTAssertEqual(car.farAgent, agent)
+
+        car.selectVoiceMode(.localLive)
+        let saved = state.loadVoiceProfilePreferences(profile: profile, gateway: target.normalizedURL)
+        XCTAssertTrue(saved.localLiveEnabled && saved.localLiveAgent)
+        state.noteLocalLiveServerDefault(false, profile: profile, gateway: target.normalizedURL)
+        XCTAssertEqual(state.voiceModeOnFarDashboard(target.id, profile: profile), .local)
+        guard saved.localLiveEnabled else { return } // A broken pin must not start audio on the fallback route.
+        let generation = car.connectionGeneration
+        await car.onAgentDashboard(generation: generation) { checked in
+            await car.performStartListeningTurn(generation: generation, hostDefaultChecked: checked)
+        }
+        XCTAssertEqual(local.started, 1)
+        XCTAssertEqual(harness.capture.startCount, 0)
+        XCTAssertEqual(requester.statusReads, 0)
+        car.selectVoiceMode(.localLive) // The already-saved tap does not end the call.
+        XCTAssertTrue(state.isLocalLiveActive)
+        XCTAssertEqual(state.activeDashboardID, workspace.id)
+        XCTAssertTrue(state.keptDashboardRuntimes[target.id]?.client === client)
+        XCTAssertEqual(state.activeProfileVoicePreferences, workspacePreferences)
+        XCTAssertFalse(state.inheritsHostVoiceDefault(profile: state.activeProfile))
+        XCTAssertNil(state.configuredLiveVoiceEngine(profile: state.activeProfile))
+    }
+
+    func testWarmListenUsesClassicOnTheFirstTapAfterRollback() async {
+        let harness = makeHarness()
+        let state = harness.appState
+        let requester = CarPlayLocalLiveDefaultRequester(defaultsToLocalLive: false)
+        state.voiceCapabilityRequesterForTesting = requester
+        state.activeSessionId = "existing-session"
+        state.noteLocalLiveServerDefault(true, profile: state.activeProfile)
+        let local = installCarPlayLocalLiveStub(in: state)
+        harness.coordinator.handleConnect(harness.spy)
+        defer { state.closeLocalLiveConversation(); harness.coordinator.handleDisconnect() }
+
+        await harness.coordinator.performStartListeningTurn(generation: harness.coordinator.connectionGeneration)
+
+        XCTAssertEqual(local.started, 0)
+        XCTAssertGreaterThan(requester.statusReads, 0)
+        XCTAssertEqual(harness.coordinator.observedVoiceMode, .classic)
+        XCTAssertEqual(harness.controller.state, .listening)
+    }
+
+    func testWarmListenKeepsSavedClassicAgainstLocalLiveDefault() async {
+        let harness = makeHarness()
+        let state = harness.appState
+        state.voiceCapabilityRequesterForTesting = CarPlayLocalLiveDefaultRequester(defaultsToLocalLive: true)
+        state.activeSessionId = "existing-session"
+        state.noteLocalLiveServerDefault(true, profile: state.activeProfile)
+        state.applyVoiceMode(.classic)
+        harness.coordinator.handleConnect(harness.spy)
+        defer { harness.coordinator.handleDisconnect() }
+
+        await harness.coordinator.performStartListeningTurn(generation: harness.coordinator.connectionGeneration)
+
+        XCTAssertEqual(harness.coordinator.observedVoiceMode, .classic)
+        XCTAssertEqual(harness.controller.state, .listening)
+    }
+
+    func testEndDuringCarPlayHostDefaultReadDoesNotStartEitherEngine() async {
+        let harness = makeHarness()
+        let requester = CarPlayLocalLiveDefaultRequester(defaultsToLocalLive: true)
+        harness.appState.voiceCapabilityRequesterForTesting = requester
+        harness.coordinator.handleConnect(harness.spy)
+        defer { harness.coordinator.handleDisconnect() }
+        requester.beforeReply = { harness.coordinator.endTapped() }
+
+        await harness.coordinator.performStartListeningTurn(generation: harness.coordinator.connectionGeneration)
+
+        XCTAssertEqual(requester.statusReads, 1)
+        XCTAssertFalse(harness.appState.isLocalLiveActive)
+        XCTAssertFalse(harness.controller.hasLiveVoiceSession)
+        XCTAssertFalse(harness.appState.localLiveServerDefault(profile: harness.appState.activeProfile))
+        XCTAssertEqual(harness.capture.startCount, 0)
+    }
+}
+
+@MainActor
+private final class CarPlayLocalLiveDefaultRequester: VoiceConfigurationRequesting {
+    let defaultsToLocalLive: Bool
+    private let classic = ImmediateVoiceConfigRequester(mode: .fullSupport)
+    private(set) var statusReads = 0
+    var beforeReply: (() -> Void)?
+
+    init(defaultsToLocalLive: Bool) { self.defaultsToLocalLive = defaultsToLocalLive }
+
+    func requestJSON(path: String, method: String, body: [String: Any]?) async throws -> [String: Any] {
+        if path.split(separator: "?").first == Substring(SpeechServerSpeechStream.statusPath) {
+            statusReads += 1
+            beforeReply?()
+            return ["default": defaultsToLocalLive]
+        }
+        return try await classic.requestJSON(path: path, method: method, body: body)
     }
 }
 

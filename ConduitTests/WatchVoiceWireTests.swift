@@ -1413,4 +1413,35 @@ extension HermesVoiceGatewayTimeoutTests {
         XCTAssertEqual(old.runningJobs, 1)
     }
 
+    // MARK: Watch cold-start Local Live host default
+
+    func testWatchWaitingForCurrentLocalDefaultIgnoresPriorClassicReply() {
+        assertWatchWaitsForCurrentDefault(previous: false, current: true, engine: "localLive")
+    }
+
+    func testWatchWaitingForCurrentClassicDefaultIgnoresPriorLocalReply() {
+        assertWatchWaitsForCurrentDefault(previous: true, current: false, engine: "geminiLive")
+    }
+
+    private func assertWatchWaitsForCurrentDefault(previous: Bool, current: Bool, engine: String) {
+        let old = WatchHostDefaultStart()
+        let currentCall = WatchHostDefaultStart()
+        XCTAssertEqual(WatchHostDefaultStart.requestID(currentCall.request), currentCall.id)
+        let cachedContext = WatchPhoneContext(activeDashboardID: "previous").encoded()
+        XCTAssertNil(currentCall.engineRawValue(reply: cachedContext), "Cached delivery must not open capture")
+        let staleReply = WatchHostDefaultStart.reply(to: old.id, defaultsToLocalLive: previous)
+        XCTAssertNil(currentCall.engineRawValue(reply: staleReply), "The last call's response must not open capture")
+        let freshReply = WatchHostDefaultStart.reply(to: currentCall.id, defaultsToLocalLive: current)
+        XCTAssertEqual(currentCall.engineRawValue(reply: freshReply), engine)
+    }
+
+    func testWatchHostDefaultTimesOutWithoutRememberingThePreviousEngine() {
+        let old = WatchHostDefaultStart()
+        let current = WatchHostDefaultStart()
+        let oldLocal = WatchHostDefaultStart.reply(to: old.id, defaultsToLocalLive: true)
+        XCTAssertNil(current.engineRawValue(reply: [:]), "An older iPhone's empty reply must not open capture yet")
+        XCTAssertEqual(current.engineRawValue(reply: oldLocal, timedOut: true), "geminiLive")
+        XCTAssertEqual(WatchHostDefaultStart.phoneContextWait, 3, accuracy: 0.001)
+    }
+
 }

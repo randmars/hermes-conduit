@@ -19,13 +19,9 @@ struct V2FinishSetupCard: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var status: FinishSetupStatus {
-        FinishSetupStatus(
-            plugin: FinishSetupStatus.plugin(appState.notifierPlugin, updating: appState.activeNotifierPluginUpdate.isInProgress),
-            notifications: FinishSetupStatus.notifications(
-                enabled: notifications.isEnabled,
-                authorization: notifications.authorizationStatus
-            ),
-            voiceReady: appState.canStartPhoneVoiceConversation
+        appState.finishSetupStatus(
+            notificationsEnabled: notifications.isEnabled,
+            notificationAuthorization: notifications.authorizationStatus
         )
     }
 

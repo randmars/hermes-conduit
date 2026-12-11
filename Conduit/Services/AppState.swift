@@ -2320,6 +2320,13 @@ final class AppState: ObservableObject {
     /// turns, kept for the rest of the call.
     var localLiveOwnChat: VoiceThreadTarget?
 
+    /// Host `voice.local_live.default` last seen per profile (from
+    /// `/local-live/status`). Used only while the profile has no
+    /// user-chosen voice mode.
+    var localLiveServerDefaultByProfile: [String: Bool] = [:]
+    var latestWatchHostDefaultRequest: UUID?
+    var pendingWatchHostDefault: WatchHostDefaultReservation?
+
     /// A Local Live call's turns, run as Hermes turns in the call's chat.
     lazy var localLiveTurns: LocalLiveTurnRunner = LocalLiveTurnRunner(backend: LocalLiveTurnRunner.Backend(
         resolveChat: { [weak self] in
@@ -3845,6 +3852,7 @@ final class AppState: ObservableObject {
     /// The bot the running call started with, so a start that fell back
     /// to the workspace asks the bot again on Try again.
     var liveCallBot: String?
+    var liveCallHostDefaultProfile: String?
     /// A call that ended off its profile hands its jobs back to the profile
     /// on screen once its hang-up has let go of what it asked to be called
     /// about (`callEndedOffItsProfile`); set while that waits.

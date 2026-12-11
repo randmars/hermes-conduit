@@ -398,7 +398,7 @@ extension AppState {
 
     /// Starts saving the live call that is about to connect. A pending
     /// Resume Call makes it continue that row.
-    func beginVoiceCallRecording(engine: VoiceCallEngine) {
+    func beginVoiceCallRecording(engine: VoiceCallEngine, hostDefaultProfile: String? = nil) {
         finishVoiceCallRecording()
         // The call's profile, which a switch to another profile leaves it on,
         // and its dashboard, which a switch to another combined one does.
@@ -407,6 +407,7 @@ extension AppState {
         // A Bot Chat's call speaks as its bot (issue 2768).
         liveCallSpeaker = callSpeaker(for: voiceBackgroundJobSupervisor.liveThread)
         liveCallBot = liveCallSpeaker
+        liveCallHostDefaultProfile = hostDefaultProfile
         liveCallSpeakerStart = UUID()
         // The call screen shows the jobs this call starts, saved or not.
         voiceBackgroundJobSupervisor.beginLiveCall(asksBeforeSending: liveCallStyle.asksBeforeSending)
@@ -589,6 +590,7 @@ extension AppState {
     func finishVoiceCallRecording() {
         liveCallSpeaker = nil
         liveCallBot = nil
+        liveCallHostDefaultProfile = nil
         voiceCallCheckpointTask?.cancel()
         voiceCallCheckpointTask = nil
         voiceCallCheckpointed = nil

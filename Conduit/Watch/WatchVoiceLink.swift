@@ -93,7 +93,7 @@ final class WatchVoiceLink: ObservableObject {
         sendContext()
     }
 
-    fileprivate func received(_ message: WatchVoiceWire.Message, reply: (([String: Any]) -> Void)?) {
+    fileprivate func received(_ message: WatchVoiceWire.Message, hostDefaultID: UUID? = nil, reply: (([String: Any]) -> Void)?) {
         switch message {
         case .report(let line):
             log.watchReport(line)
@@ -102,7 +102,7 @@ final class WatchVoiceLink: ObservableObject {
             log.watchNote(line)
             reply?([:])
         case .directStart, .bridgeStart, .grokStart, .localLiveStart, .directToken, .directTool, .directToolCancel, .directPoll, .directEnd, .directGrant:
-            direct.handle(message, reply: reply)
+            direct.handle(message, hostDefaultID: hostDefaultID, reply: reply)
         case .callsToken(let token, let key, let engine, let phoneHeadset):
             // Calls from Hermes ring the Watch too (designs/hermes-calls-watch.md),
             // while its voice can start (WatchCallVoices). Its key opens an
@@ -153,6 +153,15 @@ private final class PhoneWatchSessionProxy: NSObject, WCSessionDelegate {
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        if let id = WatchHostDefaultStart.requestID(message) {
+            WatchVoiceMain.async {
+                Task { @MainActor in
+                    let state = AppStateRuntimeRegistry.shared.appState
+                    replyHandler(await state.watchHostDefaultReply(to: id))
+                }
+            }
+            return
+        }
         guard let decoded = WatchVoiceWire.decode(message) else {
             replyHandler([:])
             return
@@ -162,7 +171,7 @@ private final class PhoneWatchSessionProxy: NSObject, WCSessionDelegate {
                 replyHandler([:])
                 return
             }
-            link.received(decoded, reply: replyHandler)
+            link.received(decoded, hostDefaultID: WatchHostDefaultStart.reservationID(message), reply: replyHandler)
         }
     }
 

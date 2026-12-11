@@ -142,18 +142,38 @@ final class WatchDirectBroker {
 
     private lazy var grantClient = WatchToolGrantClient.activeDashboard()
 
-    init(link: WatchVoiceLink) {
+    init(link: WatchVoiceLink, appState: @escaping @MainActor () -> AppState = { AppStateRuntimeRegistry.shared.appState }) {
         self.link = link
+        self.resolveAppState = appState
         // Calls it can't read would pass for a fresh install: said once.
         if let bytes = ledger.unreadableBytes {
             link.log.note("watchDirectLedgerUnreadable", ["bytes": bytes])
         }
     }
 
-    private var appState: AppState { AppStateRuntimeRegistry.shared.appState }
+    private let resolveAppState: @MainActor () -> AppState
+    private var appState: AppState { resolveAppState() }
 
-    func handle(_ message: WatchVoiceWire.Message, reply: (([String: Any]) -> Void)?) {
+    func handle(_ message: WatchVoiceWire.Message, hostDefaultID: UUID? = nil, reply: (([String: Any]) -> Void)?) {
         func answer(_ message: WatchVoiceWire.Message) { reply?(WatchVoiceWire.encode(message)) }
+        let hostDefault: WatchHostDefaultReservation?
+        if let hostDefaultID {
+            let localLive: Bool
+            switch message {
+            case .directStart(_, _, nil, let provider) where (provider ?? .gemini) == .gemini: localLive = false
+            case .localLiveStart(_, _, nil): localLive = true
+            default: reply?([:]); return
+            }
+            guard let reservation = appState.watchHostDefaultReservation(hostDefaultID, localLive: localLive) else {
+                if let id = message.watchCallID {
+                    answer(.callRefused(callID: id, reason: WatchVoiceStartFailure.connectionChanged))
+                }
+                return
+            }
+            hostDefault = reservation
+        } else {
+            hostDefault = nil
+        }
         // A call from Hermes this phone kept on its headset (#1204): the
         // Watch's call screen controls it, whichever way its start came.
         if let id = message.watchCallID, let ring = message.watchCallRing, HermesNativeCalls.shared.keepsWatchAnswer(ringID: ring) {
@@ -181,7 +201,7 @@ final class WatchDirectBroker {
             if let preparing, preparing.callID == id {
                 task = preparing.task
             } else {
-                task = Task { await self.prepare(id, ring: ring, provider: provider) }
+                task = Task { await self.prepare(id, ring: ring, provider: provider, hostDefault: hostDefault) }
                 preparing = (id, task)
             }
             Task {
@@ -250,7 +270,7 @@ final class WatchDirectBroker {
             if let preparing, preparing.callID == id {
                 task = preparing.task
             } else {
-                task = Task { await self.prepareLocalLive(id, ring: ring) }
+                task = Task { await self.prepareLocalLive(id, ring: ring, hostDefault: hostDefault) }
                 preparing = (id, task)
             }
             Task {
@@ -365,7 +385,7 @@ final class WatchDirectBroker {
         return nil
     }
 
-    private func prepare(_ id: UInt32, ring: String? = nil, provider: DirectLiveProvider = .gemini) async -> WatchVoiceWire.Message {
+    private func prepare(_ id: UInt32, ring: String? = nil, provider: DirectLiveProvider = .gemini, hostDefault: WatchHostDefaultReservation? = nil) async -> WatchVoiceWire.Message {
         let appState = self.appState
         if let active = callID, active != id { endCall() }
         callID = id
@@ -394,10 +414,11 @@ final class WatchDirectBroker {
         var planned: WatchDirectConnection?
         let startedOn = appState.activeDashboardID
         do {
-            let plan = try await appState.prepareWatchDirectCall(answering: ring.flatMap { HermesNativeCalls.shared.answeredOnWatch(ringID: $0) }, provider: provider)
+            let plan = try await appState.prepareWatchDirectCall(answering: ring.flatMap { HermesNativeCalls.shared.answeredOnWatch(ringID: $0) }, provider: provider, hostDefault: hostDefault)
             guard callID == id else { return .callRefused(callID: id, reason: WatchVoiceStartFailure.ended) }
             planned = plan.connection
-            guard appState.watchConnectionIsCurrent(plan.connection) else {
+            guard appState.watchConnectionIsCurrent(plan.connection),
+                  hostDefault.map(appState.watchHostDefaultReservationIsCurrent) != false else {
                 throw WatchDirectPrepareError(WatchVoiceStartFailure.connectionChanged)
             }
             connection = plan.connection
@@ -421,7 +442,8 @@ final class WatchDirectBroker {
             let grant = await requestGrant(id, profile: plan.connection.profile)
             guard callID == id else { return .callRefused(callID: id, reason: WatchVoiceStartFailure.ended) }
             ledger.setGrant(grantScope, for: id)
-            guard appState.watchConnectionIsCurrent(plan.connection) else {
+            guard appState.watchConnectionIsCurrent(plan.connection),
+                  hostDefault.map(appState.watchHostDefaultReservationIsCurrent) != false else {
                 throw WatchDirectPrepareError(WatchVoiceStartFailure.connectionChanged)
             }
             // The model answers approvals only when the user allowed it and
@@ -757,7 +779,7 @@ final class WatchDirectBroker {
     /// speech server and runs the server's turns in a Hermes chat, as the
     /// phone's Local Live call runs them. The grant needs a tool; the call
     /// never uses it.
-    private func prepareLocalLive(_ id: UInt32, ring: String? = nil) async -> WatchVoiceWire.Message {
+    private func prepareLocalLive(_ id: UInt32, ring: String? = nil, hostDefault: WatchHostDefaultReservation? = nil) async -> WatchVoiceWire.Message {
         let appState = self.appState
         if let active = callID, active != id { endCall() }
         callID = id
@@ -782,10 +804,11 @@ final class WatchDirectBroker {
         var planned: WatchDirectConnection?
         let startedOn = appState.activeDashboardID
         do {
-            let plan = try await appState.prepareWatchLocalLiveCall(answering: ring.flatMap { HermesNativeCalls.shared.answeredOnWatch(ringID: $0) })
+            let plan = try await appState.prepareWatchLocalLiveCall(answering: ring.flatMap { HermesNativeCalls.shared.answeredOnWatch(ringID: $0) }, hostDefault: hostDefault)
             guard callID == id else { return .callRefused(callID: id, reason: WatchVoiceStartFailure.ended) }
             planned = plan.connection
-            guard appState.watchConnectionIsCurrent(plan.connection) else {
+            guard appState.watchConnectionIsCurrent(plan.connection),
+                  hostDefault.map(appState.watchHostDefaultReservationIsCurrent) != false else {
                 throw WatchDirectPrepareError(WatchVoiceStartFailure.connectionChanged)
             }
             connection = plan.connection
@@ -811,7 +834,8 @@ final class WatchDirectBroker {
                     ?? PluginUpdateAsk.text(AppLocalization.string("Hermes couldn't open Local Live for the Watch. Update the Conduit notifier plugin and the push relay.", table: .watchCarPlay),
                                          lead: AppLocalization.string("Hermes couldn't open Local Live for the Watch.", table: .watchCarPlay)))
             }
-            guard appState.watchConnectionIsCurrent(plan.connection) else {
+            guard appState.watchConnectionIsCurrent(plan.connection),
+                  hostDefault.map(appState.watchHostDefaultReservationIsCurrent) != false else {
                 throw WatchDirectPrepareError(WatchVoiceStartFailure.connectionChanged)
             }
             let reply = WatchVoiceWire.Message.localLiveSession(callID: id, call: .init(
@@ -1673,6 +1697,15 @@ final class WatchDirectBroker {
     private static func milliseconds(since date: Date) -> Int {
         Int(Date().timeIntervalSince(date) * 1000)
     }
+}
+
+/// A short-lived phone-side binding, never stored or sent as target data.
+struct WatchHostDefaultReservation {
+    let id: UUID
+    let connection: WatchDirectConnection
+    let bridge: DashboardTicketBridge
+    let localLive: Bool
+    let expires: ContinuousClock.Instant
 }
 
 /// The Hermes connection a Watch call belongs to: the dashboard and the
