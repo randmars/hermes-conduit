@@ -1362,6 +1362,91 @@ extension AppStateVoiceCapabilityTests {
         await assertWarmBotChatDefault(initial: false, explicitClassic: true)
     }
 
+    func testWarmHomeNewCallRechecksTheWorkspaceDefaultInBothDirections() async {
+        for current in [true, false] {
+            let state = warmPhoneDefaultState("Home-\(current)")
+            state.noteLocalLiveServerDefault(!current, profile: "workspace")
+            let requester = LocalDefaultRequester()
+            requester.response = { _ in current }
+            state.voiceCapabilityRequesterForTesting = requester
+            let path = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: "workspace",
+                                                 parameter: state.notifierPlugin.dashboardProfileParameter)
+            XCTAssertNotNil(state.voiceUnavailableReason, "Fixture must actually lack Classic speech")
+            let inputs = V2VoiceButtonInputs(appState: state, context: .home, style: .circle, appChatVoiceButton: "")
+            XCTAssertNil(inputs.unavailableReason)
+            XCTAssertTrue(inputs.canStartCall)
+            _ = await state.openVoiceConversation(.init(profile: nil, startsFreshConversation: true, source: .newCall))
+            XCTAssertEqual(requester.paths.first, path, "Read the workspace before preparing either engine")
+            XCTAssertEqual(state.showLocalLiveSheet, current)
+            if state.showLocalLiveSheet { state.closeLocalLiveConversation() }
+        }
+    }
+
+    func testWarmSiriRechecksSelectedHandsFreeProfileInBothDirections() async {
+        for current in [true, false] {
+            let state = warmPhoneDefaultState("Siri-\(current)")
+            let dashboard = UUID()
+            state.savedDashboardRegistry.activeDashboardID = dashboard
+            state.profiles = ["workspace", "hands-free"]
+            AppState.storeHandsFreeProfileChoice("hands-free", in: .standard, dashboard: dashboard)
+            defer { AppState.storeHandsFreeProfileChoice(nil, in: .standard, dashboard: dashboard) }
+            state.noteLocalLiveServerDefault(!current, profile: "hands-free")
+            state.noteLocalLiveServerDefault(!current, profile: "workspace")
+            // Stop before profile switching/microphone I/O. Neither Classic's
+            // setup nor a workspace capability refresh can explain this GET.
+            state.isProfileSwitching = true
+            let requester = LocalDefaultRequester()
+            requester.response = { _ in current }
+            state.voiceCapabilityRequesterForTesting = requester
+            let path = DashboardPath.withProfile(SpeechServerSpeechStream.statusPath, profile: "hands-free",
+                                                 parameter: state.notifierPlugin.dashboardProfileParameter)
+            XCTAssertEqual(state.handsFreeProfile, "hands-free")
+            _ = await state.openVoiceConversation(.init(profile: nil, startsFreshConversation: true, source: .siri))
+            XCTAssertEqual(requester.paths, [path])
+            XCTAssertEqual(state.configuredLiveVoiceEngine(profile: "hands-free"), current ? .localLive : nil)
+            XCTAssertEqual(state.localLiveServerDefault(profile: "workspace"), !current)
+            XCTAssertFalse(state.showLocalLiveSheet)
+            XCTAssertFalse(state.showVoiceSheet)
+        }
+    }
+
+    func testSiriDoesNotStartWhenHandsFreeTargetChangesDuringStatusRead() async {
+        let state = warmPhoneDefaultState("SiriSwitch")
+        let dashboard = UUID()
+        state.savedDashboardRegistry.activeDashboardID = dashboard
+        state.profiles = ["workspace", "first", "second"]
+        AppState.storeHandsFreeProfileChoice("first", in: .standard, dashboard: dashboard)
+        defer { AppState.storeHandsFreeProfileChoice(nil, in: .standard, dashboard: dashboard) }
+        let requester = LocalDefaultRequester()
+        requester.response = { _ in
+            AppState.storeHandsFreeProfileChoice("second", in: .standard, dashboard: dashboard)
+            return true
+        }
+        state.voiceCapabilityRequesterForTesting = requester
+        // Prevent a failure from trying to make a real profile connection.
+        state.isProfileSwitching = true
+        let opened = await state.openVoiceConversation(.init(profile: nil, startsFreshConversation: true, source: .siri))
+        XCTAssertFalse(opened)
+        XCTAssertEqual(state.handsFreeProfile, "second")
+        XCTAssertNil(state.errorMessage)
+        XCTAssertFalse(state.showLocalLiveSheet)
+        XCTAssertFalse(state.showVoiceSheet)
+    }
+
+    private func warmPhoneDefaultState(_ name: String) -> AppState {
+        let state = AppState(defaults: makeScratchDefaults("WarmPhoneDefault-\(name)"), loadSavedConnection: false)
+        state.connection = HermesConnection(baseUrl: "https://example.com", ticket: "test-ticket")
+        state.isConnected = true
+        state.activeProfile = "workspace"
+        state.installVoiceCapabilityStateForTesting(
+            bridge: DashboardTicketBridge(baseURL: "https://example.com"),
+            snapshot: VoiceCapabilitySnapshot(isGatewayConnected: true, supportsTranscription: false, supportsSpeech: false, unavailableReason: "No STT"),
+            isVoiceEnabled: true,
+            transcriptionMode: .hermes
+        )
+        return state
+    }
+
     private func assertWarmBotChatDefault(initial: Bool, explicitClassic: Bool) async {
         let appState = AppState(defaults: makeScratchDefaults("WarmBotChatDefault"), loadSavedConnection: false)
         appState.connection = HermesConnection(baseUrl: "https://example.com", ticket: "test-ticket")

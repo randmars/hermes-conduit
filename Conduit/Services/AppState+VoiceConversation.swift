@@ -251,28 +251,18 @@ extension AppState {
 
     var canStartVoiceConversation: Bool { voiceUnavailableReason == nil }
 
-    /// The phone's voice entry points (composer mic, Siri/intents that open
-    /// the sheet): Gemini Live brings its own speech in and out, so it only
-    /// needs a connection (the host's plugin is checked, and any refusal
-    /// reported, when the sheet opens). CarPlay routes to Gemini Live on its
-    /// own; classic-only surfaces (suspension restore, provider tests) keep
+    /// Live engines bring their own speech. An unset profile must also be
+    /// allowed to ask the host at launch, even if Classic speech is missing
+    /// and the last status said Classic. Classic-only surfaces keep using
     /// `voiceUnavailableReason`.
     var phoneVoiceUnavailableReason: String? {
         if isQwenLiveEnabled || isGeminiLiveEnabled || isGPTLiveEnabled || isGrokLiveEnabled || isLocalLiveEnabled {
             return isConnected ? nil : VoiceSetupIssue.notConnected.message
         }
-        return voiceUnavailableReason
-    }
-
-    /// Bot Chat can call without Classic's providers. For an unset mode,
-    /// let an eligible bot's status read settle availability at launch.
-    func phoneVoiceUnavailableReason(forBotProfiles profiles: [String]) -> String? {
-        guard isConnected, !profiles.isEmpty, inheritsHostVoiceDefault(profile: activeProfile) else {
-            return phoneVoiceUnavailableReason
+        if isConnected, persistedVoiceEnabled(profile: activeProfile), inheritsHostVoiceDefault(profile: activeProfile) {
+            return nil
         }
-        // A previous Classic recommendation is not a reason to prevent the
-        // next attempt. The call reads the bot's current status before capture.
-        return nil
+        return voiceUnavailableReason
     }
 
     var canStartPhoneVoiceConversation: Bool { phoneVoiceUnavailableReason == nil }
@@ -807,12 +797,12 @@ extension AppState {
             && !preferences.geminiLiveEnabled && !preferences.qwenLiveEnabled
     }
 
-    func resolveLocalLiveServerDefaultIfNeeded(profile: String, hostDefaultProfile: String? = nil) async {
+    func resolveLocalLiveServerDefaultIfNeeded(profile: String, hostDefaultProfile: String? = nil, forOutgoingCall: Bool = false) async {
         guard inheritsHostVoiceDefault(profile: profile) else { return }
         let hostProfile = hostDefaultProfile ?? profile
-        // Ordinary workspace recommendations are refreshed with capabilities.
-        // A Bot Chat is outside that refresh scope: read it on each launch.
-        guard hostDefaultProfile != nil || localLiveServerDefaultByProfile[voicePreferencesKey(profile: hostProfile)] == nil else { return }
+        // Only background capability discovery may reuse a settled value.
+        // A new outgoing call checks its actual target before selecting audio.
+        guard forOutgoingCall || localLiveServerDefaultByProfile[voicePreferencesKey(profile: hostProfile)] == nil else { return }
         await refreshLocalLiveServerDefault(profile: hostProfile)
     }
 
@@ -1016,13 +1006,13 @@ extension AppState {
 
     @discardableResult
     func openVoiceConversation(
-        _ intent: PendingVoiceIntent,
+        _ requestedIntent: PendingVoiceIntent,
         widgetLease: WidgetLaunchLease? = nil,
         initialCaptureAuthorization: WidgetInitialCaptureAuthorization? = nil
     ) async -> Bool {
         guard isConnected else { return false }
         // Siri or the Action button naming no profile: the hands-free one.
-        let intent = applyingHandsFreeProfile(to: intent)
+        let intent = applyingHandsFreeProfile(to: requestedIntent)
         guard widgetLease?.isCurrent != false else { return false }
         if widgetLease != nil, isVoiceCallInProgress {
             errorMessage = AppLocalization.string("End the call before starting another voice conversation.")
@@ -1049,9 +1039,10 @@ extension AppState {
             let dashboardAtStart = activeDashboardID
             let profileAtStart = activeProfile
             let chatAtStart = activeSessionId
-            await resolveLocalLiveServerDefaultIfNeeded(profile: targetProfile, hostDefaultProfile: defaultProfile)
+            await resolveLocalLiveServerDefaultIfNeeded(profile: targetProfile, hostDefaultProfile: defaultProfile, forOutgoingCall: true)
             guard !Task.isCancelled, widgetLease?.isCurrent != false, isConnected,
                   profileAtStart == activeProfile, bridge === dashboardTicketBridge, dashboardAtStart == activeDashboardID,
+                  applyingHandsFreeProfile(to: requestedIntent).profile == intent.profile,
                   !startsInOpenChat || chatAtStart == activeSessionId,
                   defaultProfile == nil || defaultProfile == liveVoiceThreadForOpenChat()?.profile else { return false }
         }
@@ -1087,7 +1078,7 @@ extension AppState {
                 } else {
                     await switchProfile(to: targetProfile)
                 }
-                guard widgetLease?.isCurrent != false else { return false }
+                guard !Task.isCancelled, widgetLease?.isCurrent != false else { return false }
                 guard targetProfile == activeProfile else {
                     errorMessage = AppLocalization.string("Conduit could not open the requested voice profile.")
                     return true

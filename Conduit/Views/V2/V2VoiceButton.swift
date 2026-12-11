@@ -183,10 +183,7 @@ struct V2VoiceButtonInputs: Equatable {
         callableBots = context == .bots
             ? V2VoiceButton.botsToCall(appState.shownBotRoster).map { V2VoiceBotChoice(id: $0.name, label: $0.displayLabel) }
             : []
-        let hostDefaultProfiles = context == .conversation
-            ? appState.liveVoiceThreadForOpenChat()?.profile.map { [$0] } ?? []
-            : callableBots.map(\.id)
-        unavailableReason = appState.phoneVoiceUnavailableReason(forBotProfiles: hostDefaultProfiles)
+        unavailableReason = appState.phoneVoiceUnavailableReason
         // A live mode is off while Conduit reconnects, which a resync the
         // composer waits on is: once synced it is connected again.
         let blockedOnceSynced = appState.isPreparingVoiceResume || voiceInUse
