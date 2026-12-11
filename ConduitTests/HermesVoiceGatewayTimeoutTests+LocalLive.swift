@@ -1362,6 +1362,38 @@ extension AppStateVoiceCapabilityTests {
         await assertWarmBotChatDefault(initial: false, explicitClassic: true)
     }
 
+    func testFinishSetupWaitsForVoiceReadinessWithoutBlockingNewCall() {
+        let state = warmPhoneDefaultState("FinishSetup")
+        let version = NotifierPluginStatus.recommendedVersion
+        state.notifierPlugin = NotifierPluginStatus(
+            state: .reported(version: version, capabilities: Set(NotifierPluginStatus.usedCapabilities)),
+            runtime: .init(loadedVersion: version, restartNeeded: false, bootID: nil)
+        )
+        func status() -> FinishSetupStatus {
+            state.finishSetupStatus(notificationsEnabled: true, notificationAuthorization: .authorized)
+        }
+        XCTAssertEqual(status().plugin, .done)
+        XCTAssertEqual(status().notifications, .done)
+        XCTAssertNotNil(state.voiceUnavailableReason, "Fixture must actually lack Classic speech")
+        XCTAssertTrue(state.localLiveServerDefaultByProfile.isEmpty)
+        XCTAssertTrue(state.canStartPhoneVoiceConversation)
+        XCTAssertFalse(status().voiceReady, "An unanswered host check isn't configured voice")
+        XCTAssertFalse(status().isComplete)
+
+        state.noteLocalLiveServerDefault(false, profile: "workspace")
+        XCTAssertTrue(state.canStartPhoneVoiceConversation)
+        XCTAssertFalse(status().voiceReady, "A host that doesn't recommend Local Live still needs Classic speech")
+        XCTAssertFalse(status().isComplete)
+
+        state.noteLocalLiveServerDefault(true, profile: "workspace")
+        XCTAssertTrue(status().voiceReady)
+        XCTAssertTrue(status().isComplete)
+
+        state.applyVoiceMode(.classic)
+        XCTAssertFalse(state.canStartPhoneVoiceConversation)
+        XCTAssertFalse(status().isComplete, "A recommendation doesn't override a saved choice")
+    }
+
     func testWarmHomeNewCallRechecksTheWorkspaceDefaultInBothDirections() async {
         for current in [true, false] {
             let state = warmPhoneDefaultState("Home-\(current)")

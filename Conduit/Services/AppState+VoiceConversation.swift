@@ -251,18 +251,21 @@ extension AppState {
 
     var canStartVoiceConversation: Bool { voiceUnavailableReason == nil }
 
-    /// Live engines bring their own speech. An unset profile must also be
-    /// allowed to ask the host at launch, even if Classic speech is missing
-    /// and the last status said Classic. Classic-only surfaces keep using
-    /// `voiceUnavailableReason`.
-    var phoneVoiceUnavailableReason: String? {
+    /// Readiness with what is configured now. Live engines bring their own speech.
+    var configuredPhoneVoiceUnavailableReason: String? {
         if isQwenLiveEnabled || isGeminiLiveEnabled || isGPTLiveEnabled || isGrokLiveEnabled || isLocalLiveEnabled {
             return isConnected ? nil : VoiceSetupIssue.notConnected.message
         }
+        return voiceUnavailableReason
+    }
+
+    /// An unset profile can try a fresh host check even without Classic speech.
+    /// That is not enough to complete first-run setup.
+    var phoneVoiceUnavailableReason: String? {
         if isConnected, persistedVoiceEnabled(profile: activeProfile), inheritsHostVoiceDefault(profile: activeProfile) {
             return nil
         }
-        return voiceUnavailableReason
+        return configuredPhoneVoiceUnavailableReason
     }
 
     var canStartPhoneVoiceConversation: Bool { phoneVoiceUnavailableReason == nil }
