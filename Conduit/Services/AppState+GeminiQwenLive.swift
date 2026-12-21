@@ -163,6 +163,7 @@ extension AppState {
     }
 
     func setGeminiLiveEnabled(_ enabled: Bool) {
+        markVoiceModeChosen()
         var preferences = loadVoiceProfilePreferences(profile: activeProfile)
         guard preferences.geminiLiveEnabled != enabled else { return }
         objectWillChange.send()
@@ -188,6 +189,7 @@ extension AppState {
     }
 
     func setQwenLiveEnabled(_ enabled: Bool) {
+        markVoiceModeChosen()
         var preferences = loadVoiceProfilePreferences(profile: activeProfile)
         guard preferences.qwenLiveEnabled != enabled || (enabled && (preferences.geminiLiveEnabled || preferences.gptLiveEnabled || preferences.grokLiveEnabled || preferences.localLiveEnabled)) else { return }
         objectWillChange.send()

@@ -52,6 +52,9 @@ enum WatchVoiceEngine: String, CaseIterable, Identifiable {
     case localLive
 
     static let storageKey = "watchVoice.engine"
+    /// Set once the user picks an engine on the Watch (Settings or home).
+    /// Missing means the host's default-to-Local-Live may still apply.
+    static let chosenKey = "watchVoice.engineChosen"
 
     var id: String { rawValue }
 
@@ -124,13 +127,22 @@ final class WatchVoiceCall: ObservableObject {
     }
 
     @Published var engine: WatchVoiceEngine {
-        didSet { UserDefaults.standard.set(engine.rawValue, forKey: WatchVoiceEngine.storageKey) }
+        didSet {
+            UserDefaults.standard.set(engine.rawValue, forKey: WatchVoiceEngine.storageKey)
+            UserDefaults.standard.set(true, forKey: WatchVoiceEngine.chosenKey)
+            // An explicit pick ends the cold-start wait for a deferred start.
+            if let pending = pendingStartAfterHostDefault {
+                finishPendingHostDefaultStart(pending.lookup.id, with: engine)
+            }
+        }
     }
     /// Opening Conduit starts a call, with no tap on the orb.
     @Published var startsOnOpen: Bool {
         didSet { UserDefaults.standard.set(startsOnOpen, forKey: Self.startsOnOpenKey) }
     }
     static let startsOnOpenKey = "watchStartsCallOnOpen"
+    private var pendingStartAfterHostDefault: (kind: PendingHostDefaultStart, lookup: WatchHostDefaultStart, sent: Bool)?
+    private var hostDefaultWaitTimer: Timer?
     /// The app has been in front since launch.
     private var hasBeenActive = false
     /// The app went to the background since it was last in front.
@@ -144,6 +156,12 @@ final class WatchVoiceCall: ObservableObject {
     /// wasn't in front yet: it starts once the app is. Only the latest
     /// request is kept; every source asks for the same call.
     private var pendingRequest: (source: String, at: Date)?
+
+    private enum PendingHostDefaultStart {
+        case onOpen
+        case button
+        case request(source: String)
+    }
     /// The engine of the call on screen, which a change of `engine` during
     /// the call doesn't move.
     @Published private(set) var callEngine: WatchVoiceEngine
@@ -171,9 +189,17 @@ final class WatchVoiceCall: ObservableObject {
     private var previousModelCall: UInt32?
 
     init() {
+        let chosen = UserDefaults.standard.object(forKey: WatchVoiceEngine.chosenKey) != nil
+            || UserDefaults.standard.string(forKey: WatchVoiceEngine.storageKey) != nil
         let stored = UserDefaults.standard.string(forKey: WatchVoiceEngine.storageKey).flatMap(WatchVoiceEngine.init(rawValue:))
-        engine = stored ?? .geminiLive
-        callEngine = stored ?? .geminiLive
+        // A stored engine without chosenKey is a pre-default install pick.
+        // A host recommendation is never stored as a Watch preference.
+        let initial = stored ?? .geminiLive
+        engine = initial
+        callEngine = initial
+        if chosen, UserDefaults.standard.object(forKey: WatchVoiceEngine.chosenKey) == nil {
+            UserDefaults.standard.set(true, forKey: WatchVoiceEngine.chosenKey)
+        }
         startsOnOpen = UserDefaults.standard.object(forKey: Self.startsOnOpenKey) as? Bool ?? true
         // Models publish before they change: read them once the change is in.
         for model in [direct.objectWillChange, bridge.objectWillChange] {
@@ -206,7 +232,16 @@ final class WatchVoiceCall: ObservableObject {
     /// named.
     func start(ring: String? = nil, answer: HermesRingAnswer? = nil, engine chosen: WatchVoiceEngine? = nil) {
         guard !isActive else { return }
-        callEngine = chosen ?? engine
+        if ring == nil, chosen == nil, usesHostDefault {
+            deferStartForHostDefault(.button)
+            return
+        }
+        cancelPendingHostDefaultStart()
+        begin(ring: ring, answer: answer, engine: chosen ?? engine)
+    }
+
+    private func begin(ring: String? = nil, answer: HermesRingAnswer? = nil, engine: WatchVoiceEngine, hostDefaultID: UUID? = nil) {
+        callEngine = engine
         summaryDismissed = false
         liveSince = nil
         endedAt = nil
@@ -224,10 +259,10 @@ final class WatchVoiceCall: ObservableObject {
         phase = .preparing
         previousModelCall = modelCallID
         switch callEngine {
-        case .geminiLive: Task { await direct.start(engine: .gemini, ring: ring, answer: answer) }
+        case .geminiLive: Task { await direct.start(engine: .gemini, ring: ring, answer: answer, hostDefaultID: hostDefaultID) }
         case .qwenLive: Task { await direct.start(engine: .qwen, ring: ring, answer: answer) }
         case .grokLive: Task { await direct.start(engine: .grok, ring: ring, answer: answer) }
-        case .localLive: Task { await direct.start(engine: .localLive, ring: ring, answer: answer) }
+        case .localLive: Task { await direct.start(engine: .localLive, ring: ring, answer: answer, hostDefaultID: hostDefaultID) }
         case .gptLive: Task { await bridge.start(ring: ring, answer: answer) }
         }
     }
@@ -252,6 +287,10 @@ final class WatchVoiceCall: ObservableObject {
     }
 
     func end() {
+        if pendingStartAfterHostDefault != nil {
+            cancelPendingHostDefaultStart()
+            return
+        }
         guard phase != .onPhone else {
             endOnPhone()
             return
@@ -328,7 +367,10 @@ final class WatchVoiceCall: ObservableObject {
         // to Clock runs out (WatchKit, "Taking advantage of frontmost app
         // state").
         scenePhase = newPhase
-        if newPhase == .background { wasBackgrounded = true }
+        if newPhase == .background {
+            wasBackgrounded = true
+            cancelPendingHostDefaultStart()
+        }
         if newPhase == .active {
             if let request = pendingRequest {
                 pendingRequest = nil
@@ -374,6 +416,10 @@ final class WatchVoiceCall: ObservableObject {
             WatchCallLog.shared.note("callRequestDropped", ["source": source, "callOn": isActive, "hermesCall": HermesWatchCalls.shared.holdsCall])
             return
         }
+        if usesHostDefault {
+            deferStartForHostDefault(.request(source: source))
+            return
+        }
         // On watchOS 10, start() ends it at once and logs callNotOnThisWatchOS.
         if Self.callsWork { WatchCallLog.shared.note("callStartedOnRequest", ["source": source, "engine": engine.rawValue]) }
         dismissEnded()
@@ -397,9 +443,78 @@ final class WatchVoiceCall: ObservableObject {
             }
             return
         }
+        if usesHostDefault {
+            deferStartForHostDefault(.onOpen)
+            return
+        }
         WatchCallLog.shared.note("callStartedOnOpen", ["engine": engine.rawValue])
         dismissEnded()
         start()
+    }
+
+    var usesHostDefault: Bool {
+        UserDefaults.standard.object(forKey: WatchVoiceEngine.chosenKey) == nil
+    }
+
+    private func deferStartForHostDefault(_ kind: PendingHostDefaultStart) {
+        if pendingStartAfterHostDefault != nil {
+            // Start-on-open must not replace an explicit Action button request.
+            if case .onOpen = kind { return }
+            pendingStartAfterHostDefault?.kind = kind
+            return
+        }
+        let lookup = WatchHostDefaultStart()
+        pendingStartAfterHostDefault = (kind, lookup, false)
+        hostDefaultWaitTimer = WatchVoiceMain.timer(every: WatchHostDefaultStart.phoneContextWait, repeats: false) { [weak self] _ in
+            WatchVoiceMain.async { self?.resolvePendingHostDefault(lookup, reply: [:], timedOut: true) }
+        }
+        WatchCallLog.shared.note("callStartWaitingHostDefault", ["waitSeconds": Int(WatchHostDefaultStart.phoneContextWait)])
+        requestPendingHostDefault()
+    }
+
+    /// Also called after the link activates if start-on-open got here first.
+    func requestPendingHostDefault() {
+        guard let pending = pendingStartAfterHostDefault, !pending.sent else { return }
+        let lookup = pending.lookup
+        pendingStartAfterHostDefault?.sent = WatchLink.shared.requestHostDefault(lookup) { [weak self] reply in
+            self?.resolvePendingHostDefault(lookup, reply: reply)
+        }
+    }
+
+    private func resolvePendingHostDefault(_ lookup: WatchHostDefaultStart, reply: [String: Any], timedOut: Bool = false) {
+        guard pendingStartAfterHostDefault?.lookup.id == lookup.id,
+              let raw = lookup.engineRawValue(reply: reply, timedOut: timedOut),
+              let resolved = WatchVoiceEngine(rawValue: raw) else { return }
+        if timedOut {
+            WatchCallLog.shared.note("callStartHostDefaultWaitExpired", ["engine": resolved.rawValue])
+        }
+        finishPendingHostDefaultStart(lookup.id, with: resolved, hostDefaultID: timedOut ? nil : lookup.id)
+    }
+
+    private func cancelPendingHostDefaultStart() {
+        pendingStartAfterHostDefault = nil
+        hostDefaultWaitTimer?.invalidate()
+        hostDefaultWaitTimer = nil
+    }
+
+    private func finishPendingHostDefaultStart(_ id: UUID, with resolved: WatchVoiceEngine, hostDefaultID: UUID? = nil) {
+        guard let pending = pendingStartAfterHostDefault, pending.lookup.id == id else { return }
+        cancelPendingHostDefaultStart()
+        guard !isActive, !HermesWatchCalls.shared.holdsCall else { return }
+        switch pending.kind {
+        case .onOpen:
+            guard startsOnOpen, Self.callsWork, !isScreenshotFixture, WatchAudio.hasPermission else { return }
+            WatchCallLog.shared.note("callStartedOnOpen", ["engine": resolved.rawValue, "afterHostDefault": true])
+            dismissEnded()
+        case .button:
+            break
+        case .request(let source):
+            if Self.callsWork {
+                WatchCallLog.shared.note("callStartedOnRequest", ["source": source, "engine": resolved.rawValue, "afterHostDefault": true])
+            }
+            dismissEnded()
+        }
+        begin(engine: resolved, hostDefaultID: hostDefaultID)
     }
 
     // MARK: Screenshot fixture

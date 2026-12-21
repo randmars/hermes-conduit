@@ -97,7 +97,8 @@ enum CarPlayVoiceMode: Equatable {
         // A call from Hermes on the hands-free option opens classic voice,
         // which says why Hermes called: the car follows it until it ends,
         // even if agent mode is turned on meanwhile.
-        if appState.isLocalLiveEnabled, !appState.voiceConversationController.hasLiveVoiceSession { return .localLive }
+        if (appState.isLocalLiveEnabled || appState.isLocalLiveActive),
+           !appState.voiceConversationController.hasLiveVoiceSession { return .localLive }
         return .classic
     }
 
@@ -311,6 +312,7 @@ final class CarPlayVoiceCoordinator {
     /// Rotated by every chat pick, so an earlier pick still opening never
     /// starts a call after a newer one.
     private var chatOpenRequest: UInt64 = 0
+    private var callNavigationRevision: UInt64 = 0
     /// Rotated by the End button. A start still waiting for Hermes (or for
     /// its chat to open) when End was tapped never goes on to start (#378).
     private(set) var voiceStartRequest: UInt64 = 0
@@ -543,7 +545,7 @@ final class CarPlayVoiceCoordinator {
                   CarPlayVoiceMode.current(in: appState) == .classic,
                   appState.voiceConversationController === controller,
                   Self.resumesAfterInterruption(controller) else { return }
-            await self.performStartListeningTurn(generation: generation)
+            await self.performStartListeningTurn(generation: generation, hostDefaultChecked: true)
         }
     }
 
@@ -1087,6 +1089,7 @@ final class CarPlayVoiceCoordinator {
         jobsTemplate = nil
         stopKeepingChatsCurrent()
         guard let interfacing else { return }
+        callNavigationRevision &+= 1
         isBrowsing = true
         interfacing.pushTemplate(browseTemplate, animated: true, completion: nil)
     }
@@ -1522,8 +1525,8 @@ final class CarPlayVoiceCoordinator {
         driverStartRequest &+= 1
         let generation = connectionGeneration
         Task { @MainActor [weak self] in
-            await self?.onAgentDashboard(generation: generation) { [weak self] in
-                await self?.performOpenChat(row, generation: generation)
+            await self?.onAgentDashboard(generation: generation, replacingConversation: true) { [weak self] checked in
+                await self?.performOpenChat(row, generation: generation, hostDefaultChecked: checked)
             }
         }
     }
@@ -1531,18 +1534,28 @@ final class CarPlayVoiceCoordinator {
     /// Voice starts as soon as the chat is picked, with no Listen tap
     /// (#378). Hermes may still be reconnecting (the phone is usually locked
     /// in a car), so the open waits for it rather than failing at once.
-    func performOpenChat(_ row: CarPlayChatRow, generation: UInt64) async {
+    func performOpenChat(_ row: CarPlayChatRow, generation: UInt64, hostDefaultChecked: Bool = false) async {
         guard isCurrent(generation), isConnected else { return }
         chosenChat = row
         chatOpenRequest &+= 1
         let request = chatOpenRequest
         let startRequest = voiceStartRequest
+        let driver = driverStartRequest
+        let navigation = callNavigationRevision
+        let appState = lastBoundAppState ?? appStateProvider()
+        let profile = appState.activeProfile
+        let dashboard = appState.activeDashboardID
         // A newer pick, an End tap or a lost car ends this one.
         func isWanted() -> Bool {
             isCurrent(generation) && isConnected
                 && chatOpenRequest == request && voiceStartRequest == startRequest
+                && driverStartRequest == driver && callNavigationRevision == navigation
+                && appState.activeProfile == profile && appState.activeDashboardID == dashboard
         }
-        let appState = lastBoundAppState ?? appStateProvider()
+        if !hostDefaultChecked {
+            if Self.hasRunningConversation(in: appState) { endConversation() }
+            guard await refreshHostDefaultForNewCall(appState: appState, generation: generation), isWanted() else { return }
+        }
         observeCurrentVoiceMode(appState)
         let mode = CarPlayVoiceMode.current(in: appState)
         if let liveMode = CarPlayLiveVoiceMode(mode) {
@@ -1642,13 +1655,13 @@ final class CarPlayVoiceCoordinator {
         Task { @MainActor [weak self] in
             guard let self, self.isCurrent(generation), self.isConnected else { return }
             // On the picked agent's dashboard, as every start from the car.
-            await self.onAgentDashboard(generation: generation) { [weak self] in
+            await self.onAgentDashboard(generation: generation) { [weak self] checked in
                 guard let self else { return }
                 let appState = self.lastBoundAppState ?? self.appStateProvider()
                 // The conversation opens first, so the replayed notice meets
                 // a session that can speak it (a live call takes it once
                 // ready).
-                await self.performStartListeningTurn(generation: generation)
+                await self.performStartListeningTurn(generation: generation, hostDefaultChecked: checked)
                 // A conversation that did not open shows its error; the
                 // outcome is not queued for whichever chat Voice opens next.
                 guard self.isCurrent(generation), self.isConnected,
@@ -1668,28 +1681,32 @@ final class CarPlayVoiceCoordinator {
         Task { @MainActor [weak self] in
             // On the picked agent's dashboard: its job and the call that
             // speaks it, as every start from the car.
-            await self?.onAgentDashboard(generation: generation) { [weak self] in
-                await self?.performRunShortcut(shortcut, generation: generation)
+            await self?.onAgentDashboard(generation: generation) { [weak self] checked in
+                await self?.performRunShortcut(shortcut, generation: generation, hostDefaultChecked: checked)
             }
         }
     }
 
-    func performRunShortcut(_ shortcut: CarPlayShortcut, generation: UInt64) async {
+    func performRunShortcut(_ shortcut: CarPlayShortcut, generation: UInt64, hostDefaultChecked: Bool = false) async {
         guard isCurrent(generation), isConnected else { return }
         let appState = lastBoundAppState ?? appStateProvider()
         // A refused job (too many running) has no outcome to wait for, so
         // the car shows Error instead of opening a conversation.
+        let start = voiceStartRequest
+        let driver = driverStartRequest
+        let navigation = callNavigationRevision
         let created = CreatedJobBox()
         _ = await appState.voiceBackgroundJobSupervisor.startJob(
             instructions: shortcut.prompt,
             onJobCreated: { created.id = $0 }
         )
-        guard isCurrent(generation), isConnected else { return }
+        guard isCurrent(generation), isConnected, voiceStartRequest == start,
+              driverStartRequest == driver, callNavigationRevision == navigation else { return }
         guard created.id != nil else {
             handleControllerState(.failed(""))
             return
         }
-        await performStartListeningTurn(generation: generation)
+        await performStartListeningTurn(generation: generation, hostDefaultChecked: hostDefaultChecked)
     }
 
     /// Switches the profile's voice mode from the car. The running
@@ -1700,7 +1717,23 @@ final class CarPlayVoiceCoordinator {
         guard isConnected else { return }
         returnToVoiceScreen()
         let appState = lastBoundAppState ?? appStateProvider()
-        guard mode != listedVoiceMode(in: appState) else { return }
+        if mode == listedVoiceMode(in: appState) {
+            if let far = farAgent, let dashboardID = far.dashboardID {
+                if appState.pinInheritedVoiceModeOnFarDashboard(mode.choice, dashboardID: dashboardID, profile: far.profile) {
+                    callNavigationRevision &+= 1
+                }
+                return
+            }
+            // A shown recommendation is not a saved choice yet. Keep the
+            // existing Classic hands-free option if it is what is listed.
+            if appState.inheritsHostVoiceDefault(profile: appState.activeProfile) {
+                callNavigationRevision &+= 1
+                appState.applyVoiceMode(mode.choice)
+                observeCurrentVoiceMode(appState)
+            }
+            return
+        }
+        callNavigationRevision &+= 1
         endConversation()
         guard let far = farAgent, let dashboardID = far.dashboardID else {
             // Saved as Settings > Voice > Voice mode saves it.
@@ -1715,7 +1748,7 @@ final class CarPlayVoiceCoordinator {
         Task { @MainActor [weak self] in
             guard let self else { return }
             // Not a start: an End meanwhile doesn't call it off (issue 3077).
-            await self.onAgentDashboard(generation: generation, endCallsOff: false) { [weak self] in
+            await self.onAgentDashboard(generation: generation, endCallsOff: false) { [weak self] _ in
                 guard let self else { return }
                 (self.lastBoundAppState ?? self.appStateProvider()).applyVoiceMode(mode.choice)
             }
@@ -1764,6 +1797,7 @@ final class CarPlayVoiceCoordinator {
         returnToVoiceScreen()
         guard listedAgents.indices.contains(index) else { return }
         let agent = listedAgents[index]
+        callNavigationRevision &+= 1
         let appState = lastBoundAppState ?? appStateProvider()
         if let dashboardID = agent.dashboardID {
             queuedAgentObservation = nil
@@ -1910,37 +1944,93 @@ final class CarPlayVoiceCoordinator {
     /// on screen now) falls back to the switch, then the tap goes on.
     /// `endCallsOff`: an End tapped while it waits calls it off, as it does
     /// a conversation start; a voice mode change goes ahead regardless.
-    func onAgentDashboard(generation: UInt64, endCallsOff: Bool = true,
-                          _ body: @escaping @MainActor () async -> Void) async {
+    func onAgentDashboard(generation: UInt64, endCallsOff: Bool = true, replacingConversation: Bool = false,
+                          _ body: @escaping @MainActor (Bool) async -> Void) async {
         guard let far = farAgent, let dashboardID = far.dashboardID else {
-            await body()
+            await body(false)
             return
         }
         let previous = farStartTail
         // End calls off a start still queued behind another; one asked
         // after End goes ahead.
         let request = voiceStartRequest
+        let driver = driverStartRequest
+        let navigation = callNavigationRevision
         let start = Task { @MainActor [weak self] in
             await previous?.value
-            guard let self, self.isCurrent(generation), self.isConnected, self.farAgent == far,
-                  !endCallsOff || self.voiceStartRequest == request else { return }
+            guard let self else { return }
+            @MainActor func isWanted() -> Bool {
+                self.isCurrent(generation) && self.isConnected && self.callNavigationRevision == navigation
+                    && (!endCallsOff || (self.voiceStartRequest == request && self.driverStartRequest == driver))
+            }
+            guard isWanted(), self.farAgent == far else { return }
             let appState = self.lastBoundAppState ?? self.appStateProvider()
             self.forgetStaleFarAgent(appState)
-            // On screen now: the start goes on as one on screen.
+            // Only reuse the on-screen route if it is the picked target.
             guard self.farAgent == far else {
-                await body()
+                if appState.activeDashboardID == dashboardID, appState.profilesMatch(appState.activeProfile, far.profile) {
+                    await body(false)
+                }
                 return
             }
-            // Still kept and set to a live mode there (a change to Classic
-            // on the phone meanwhile switches, as the pick would have).
-            if appState.canStartLiveCallOnFarDashboard(dashboardID, profile: far.profile),
-               await appState.onFarCallDashboard(dashboardID, profile: far.profile, { await body() }) != nil { return }
+            // Resolve within the kept runtime before deciding whether this
+            // can run there. A current Classic choice must switch to its
+            // own dashboard instead of preparing on a background runtime.
+            if await appState.onFarCallDashboard(dashboardID, profile: far.profile, {
+                if endCallsOff {
+                    if replacingConversation && Self.hasRunningConversation(in: appState) { self.endConversation() }
+                    if !Self.hasRunningConversation(in: appState) {
+                        guard await self.refreshHostDefaultForNewCall(appState: appState, generation: generation) else { return true }
+                    }
+                    guard isWanted(), self.farAgent == far else { return true }
+                }
+                guard Self.hasRunningConversation(in: appState) || CarPlayVoiceMode.current(in: appState) != .classic else { return false }
+                await body(endCallsOff)
+                return true
+            }) == true { return }
+            guard isWanted(), self.farAgent == far else { return }
             self.farAgent = nil
-            guard await self.switchToAgent(far.profile, on: dashboardID, appState: appState, generation: generation) else { return }
-            await body()
+            guard await self.switchToAgent(far.profile, on: dashboardID, appState: appState, generation: generation),
+                  isWanted(), self.farAgent == nil else { return }
+            await body(false)
         }
         farStartTail = start
         await start.value
+    }
+
+    /// The status read is bounded by AppState. Bind it to the same car,
+    /// dashboard, bot, chat and driver intent before any audio can start.
+    private func refreshHostDefaultForNewCall(appState: AppState, generation: UInt64) async -> Bool {
+        let profile = appState.activeProfile
+        guard appState.inheritsHostVoiceDefault(profile: profile) else { return true }
+        let dashboard = appState.activeDashboardID
+        let screen = appState.dashboardIDOnScreen
+        let gateway = appState.connection?.baseUrl
+        let end = voiceStartRequest
+        let driver = driverStartRequest
+        let navigation = callNavigationRevision
+        let chat = chosenChat
+        let agent = farAgent
+        func isWanted() -> Bool {
+            !Task.isCancelled && isCurrent(generation) && isConnected
+                && voiceStartRequest == end && driverStartRequest == driver && callNavigationRevision == navigation
+                && chosenChat == chat && farAgent == agent && !appState.isProfileSwitching
+                && appState.activeDashboardID == dashboard && appState.activeProfile == profile
+                && appState.dashboardIDOnScreen == screen
+                && (agent?.dashboardID.map { appState.farDashboardKeptForCalls($0) } ?? true)
+                && (gateway == nil || appState.connection?.baseUrl == gateway)
+        }
+        guard isWanted(), await waitForHermes(appState: appState, generation: generation), isWanted() else { return false }
+        // If another surface started a call during reconnect, attach to it.
+        if !Self.hasRunningConversation(in: appState) {
+            guard appState.inheritsHostVoiceDefault(profile: profile) else { return false }
+            let value = await appState.readLocalLiveServerDefault(profile: profile)
+            // A settings pick supersedes a pending start; a stale reply
+            // must not even update the cache used by a newer start.
+            guard isWanted(), appState.inheritsHostVoiceDefault(profile: profile) else { return false }
+            if let value { appState.noteLocalLiveServerDefault(value, profile: profile) }
+        }
+        return isWanted()
     }
 
     // MARK: - Controls
@@ -1952,15 +2042,18 @@ final class CarPlayVoiceCoordinator {
         driverStartRequest &+= 1
         let generation = connectionGeneration
         Task { @MainActor [weak self] in
-            await self?.onAgentDashboard(generation: generation) { [weak self] in
-                await self?.performStartListeningTurn(generation: generation)
+            await self?.onAgentDashboard(generation: generation) { [weak self] checked in
+                await self?.performStartListeningTurn(generation: generation, hostDefaultChecked: checked)
             }
         }
     }
 
-    func performStartListeningTurn(generation: UInt64) async {
+    func performStartListeningTurn(generation: UInt64, hostDefaultChecked: Bool = false) async {
         guard isCurrent(generation), isConnected else { return }
         let appState = lastBoundAppState ?? appStateProvider()
+        if !hostDefaultChecked, !Self.hasRunningConversation(in: appState) {
+            guard await refreshHostDefaultForNewCall(appState: appState, generation: generation) else { return }
+        }
         observeCurrentVoiceMode(appState)
         // A live call started here belongs to the chat the driver picked, as
         // the call the pick started did (#378).
@@ -2062,22 +2155,26 @@ final class CarPlayVoiceCoordinator {
         driverStartRequest &+= 1
         let generation = connectionGeneration
         Task { @MainActor [weak self] in
-            await self?.onAgentDashboard(generation: generation) { [weak self] in
-                await self?.performStartNewChat(generation: generation)
+            await self?.onAgentDashboard(generation: generation) { [weak self] checked in
+                await self?.performStartNewChat(generation: generation, hostDefaultChecked: checked)
             }
         }
     }
 
-    func performStartNewChat(generation: UInt64) async {
+    func performStartNewChat(generation: UInt64, hostDefaultChecked: Bool = false) async {
         guard isCurrent(generation), isConnected else { return }
         let appState = lastBoundAppState ?? appStateProvider()
+        if CarPlayVoiceMode.current(in: appState) == .classic,
+           appState.voiceConversationController.hasLiveVoiceSession {
+            appState.closeVoiceConversation()
+        }
+        if !hostDefaultChecked, !Self.hasRunningConversation(in: appState) {
+            guard await refreshHostDefaultForNewCall(appState: appState, generation: generation) else { return }
+        }
         observeCurrentVoiceMode(appState)
         guard CarPlayVoiceMode.current(in: appState) == .classic else {
-            await performStartListeningTurn(generation: generation)
+            await performStartListeningTurn(generation: generation, hostDefaultChecked: true)
             return
-        }
-        if appState.voiceConversationController.hasLiveVoiceSession {
-            appState.closeVoiceConversation()
         }
         // A new chat is no longer the one picked from the list.
         chosenChat = nil
@@ -2259,6 +2356,9 @@ final class CarPlayVoiceCoordinator {
     func establishVoice(generation: UInt64) async {
         guard isCurrent(generation), isConnected else { return }
         let appState = lastBoundAppState ?? appStateProvider()
+        if !Self.hasRunningConversation(in: appState) {
+            guard await refreshHostDefaultForNewCall(appState: appState, generation: generation) else { return }
+        }
         observeCurrentVoiceMode(appState)
         switch CarPlayVoiceMode.current(in: appState) {
         case .classic:

@@ -180,6 +180,9 @@ struct V2VoiceButtonInputs: Equatable {
         let composerEnabledOnceSynced = composerIsEnabled || appState.composerWaitsForResync
         composerTakesVoice = composerIsEnabled && !voiceInUse
         composerTakesVoiceOnceSynced = composerEnabledOnceSynced && !voiceInUse
+        callableBots = context == .bots
+            ? V2VoiceButton.botsToCall(appState.shownBotRoster).map { V2VoiceBotChoice(id: $0.name, label: $0.displayLabel) }
+            : []
         unavailableReason = appState.phoneVoiceUnavailableReason
         // A live mode is off while Conduit reconnects, which a resync the
         // composer waits on is: once synced it is connected again.
@@ -209,9 +212,6 @@ struct V2VoiceButtonInputs: Equatable {
         } else {
             recentChats = []
         }
-        callableBots = context == .bots
-            ? V2VoiceButton.botsToCall(appState.shownBotRoster).map { V2VoiceBotChoice(id: $0.name, label: $0.displayLabel) }
-            : []
         if context != .conversation {
             conversationCallLabel = ""
         } else if appState.openChatCallToResume != nil {

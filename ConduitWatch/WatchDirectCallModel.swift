@@ -183,6 +183,7 @@ final class WatchDirectCallModel: ObservableObject {
     /// The call from Hermes this call answers, so the iPhone opens it with
     /// what Hermes called about (designs/hermes-calls-watch.md).
     private var ring: String?
+    private var hostDefaultID: UUID?
     /// Answered from the call screen, where the link to the iPhone is down:
     /// the iPhone's answer comes through the relay too (HermesRingHandoff).
     private var answer: HermesRingAnswer?
@@ -527,11 +528,12 @@ final class WatchDirectCallModel: ObservableObject {
 
     // MARK: Controls
 
-    func start(engine: Engine = .gemini, ring: String? = nil, answer: HermesRingAnswer? = nil) async {
+    func start(engine: Engine = .gemini, ring: String? = nil, answer: HermesRingAnswer? = nil, hostDefaultID: UUID? = nil) async {
         guard !isActive else { return }
         reset()
         self.engine = engine
         self.ring = ring
+        self.hostDefaultID = hostDefaultID
         // The id the start sent through the relay named.
         self.answer = answer
         if let answer { callID = answer.callID }
@@ -569,12 +571,9 @@ final class WatchDirectCallModel: ObservableObject {
             finish(String(localized: "The Watch's audio didn't start. Try again."))
             return
         }
-        do {
-            try audio.start(options: audioOptions, playbackRate: GeminiLiveProtocol.outputSampleRate)
-        } catch {
-            finish(String(localized: "The microphone didn't start: \(error.localizedDescription)"))
-            return
-        }
+        // The audio session enables networking on watchOS, but a defaulted
+        // call must not open its microphone until the phone accepts that target.
+        if hostDefaultID == nil, !startInitialAudio() { return }
         WatchCallLog.shared.note("directCallStart", [
             "callID": Int(callID),
             "audioSessionActivated": audioSessionActivated as Any,
@@ -701,11 +700,21 @@ final class WatchDirectCallModel: ObservableObject {
         }
     }
 
+    private func startInitialAudio() -> Bool {
+        do {
+            try audio.start(options: audioOptions, playbackRate: GeminiLiveProtocol.outputSampleRate)
+            return true
+        } catch {
+            finish(String(localized: "The microphone didn't start: \(error.localizedDescription)"))
+            return false
+        }
+    }
+
     private func requestSession() {
         sessionRequests += 1
         let id = callID
         if sessionRequests == 1, let answer { fetchHandoff(answer) }
-        link.send(Self.startRequest(engine: engine, callID: id, ring: ring), reply: { [weak self] answer in
+        link.send(Self.startRequest(engine: engine, callID: id, ring: ring), hostDefaultID: hostDefaultID, reply: { [weak self] answer in
             guard let self, self.callID == id, self.phase == .preparing else { return }
             self.sessionAnswered(answer)
         }, failure: { [weak self] error in
@@ -738,11 +747,13 @@ final class WatchDirectCallModel: ObservableObject {
         // The iPhone's context as the session came: the host it runs on.
         sessionPhoneContext = link.phoneContext
         switch answer {
-        case .directSession(_, let session)? where engine == .gemini || engine == .qwen:
+        case .directSession(let id, let session)? where (engine == .gemini || engine == .qwen) && (hostDefaultID == nil || id == callID):
+            guard hostDefaultID == nil || startInitialAudio() else { return }
             begin(session)
         case .grokSession(_, let session)? where engine == .grok:
             begin(session)
-        case .localLiveSession(_, let call)? where engine == .localLive:
+        case .localLiveSession(let id, let call)? where engine == .localLive && (hostDefaultID == nil || id == callID):
+            guard hostDefaultID == nil || startInitialAudio() else { return }
             begin(call)
         case .callRefused(_, let reason)?:
             WatchCallLog.shared.note("directRefused", ["reason": reason])

@@ -18,6 +18,7 @@ extension AppState {
     // MARK: - GPT-Live
 
     func setGPTLiveEnabled(_ enabled: Bool) {
+        markVoiceModeChosen()
         var preferences = loadVoiceProfilePreferences(profile: activeProfile)
         guard preferences.gptLiveEnabled != enabled || (enabled && (preferences.qwenLiveEnabled || preferences.geminiLiveEnabled || preferences.grokLiveEnabled || preferences.localLiveEnabled)) else { return }
         objectWillChange.send()

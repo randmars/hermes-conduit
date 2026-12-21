@@ -279,8 +279,14 @@ extension AppState {
         let profile = Self.farCallProfile(profile)
         // Classic voice there talks through the chat on screen: no far start.
         guard let engine = configuredLiveVoiceEngine(profile: profile, gateway: gateway) else { return nil }
-        let preferences = loadVoiceProfilePreferences(profile: profile, gateway: gateway)
-        return VoiceModeChoice(engine: engine, localAgent: preferences.localLiveAgent)
+        return VoiceModeChoice(engine: engine, localAgent: usesLocalLiveAgent(profile: profile, gateway: gateway))
+    }
+
+    /// Pins the selected row by address, without handing over the kept
+    /// socket, switching the dashboard on screen, or ending its call.
+    func pinInheritedVoiceModeOnFarDashboard(_ choice: VoiceModeChoice, dashboardID: UUID, profile: String) -> Bool {
+        guard let gateway = farCallGateway(dashboardID) else { return false }
+        return pinInheritedVoiceMode(choice, profile: Self.farCallProfile(profile), gateway: gateway)
     }
 
     /// A Siri launch or screen question naming another combined
@@ -301,8 +307,23 @@ extension AppState {
         guard let dashboardID = intent.dashboardID, dashboardID != activeDashboardID else { return false }
         let profile = Self.farCallProfile(intent.profile ?? "")
         if intent.source == .siri, intent.startsFreshConversation,
-           openLiveCallOnFarDashboard(dashboardID, profile: profile) {
-            return true
+           farCallGateway(dashboardID) != nil, let runtime = self.runtime(for: dashboardID) {
+            let dashboardOnScreen = dashboardIDOnScreen
+            let profileOnScreen = activeProfile
+            let bridge = runtime.dashboardTicketBridge
+            let revision = PendingVoiceIntentStore.shared.revision
+            // Status is profile-scoped HTTP. It doesn't need to hand the
+            // kept dashboard's socket to the requested profile to read it.
+            await actAcrossAwaits(onRuntime: runtime) {
+                await resolveLocalLiveServerDefaultIfNeeded(profile: profile, forOutgoingCall: true)
+            }
+            // A newer launch or navigation owns the screen now. If only the
+            // kept connection disappeared, use the normal switch path below.
+            guard !Task.isCancelled, PendingVoiceIntentStore.shared.revision == revision,
+                  dashboardIDOnScreen == dashboardOnScreen, activeProfile == profileOnScreen else { return true }
+            if farCallGateway(dashboardID) != nil, self.runtime(for: dashboardID) === runtime,
+               runtime.dashboardTicketBridge === bridge,
+               openLiveCallOnFarDashboard(dashboardID, profile: profile) { return true }
         }
         // A screenshot asked for during a call that the switch would end
         // stays on the dashboard on screen and the call goes on, as one

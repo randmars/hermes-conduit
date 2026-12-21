@@ -15,8 +15,10 @@ struct WatchHomeView: View {
 
     /// The iPhone found this voice can't start for its Hermes profile.
     private var notSetUp: Bool {
-        link.phoneContext?.notSetUp(call.engine.callVoice) == true
+        !call.usesHostDefault && link.phoneContext?.notSetUp(call.engine.callVoice) == true
     }
+
+    private var voiceTitle: String { call.usesHostDefault ? String(localized: "Automatic") : call.engine.title }
 
     var body: some View {
         ScrollView {
@@ -28,13 +30,15 @@ struct WatchHomeView: View {
                     WatchEnginePicker()
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: call.engine.symbol)
+                        Image(systemName: call.usesHostDefault ? "waveform" : call.engine.symbol)
                             .foregroundStyle(accent)
                             .frame(width: 20)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(call.engine.title)
+                            Text(voiceTitle)
                                 .font(.footnote.weight(.semibold))
-                            WatchEngineDetail(engine: call.engine, notSetUp: notSetUp)
+                            if !call.usesHostDefault {
+                                WatchEngineDetail(engine: call.engine, notSetUp: notSetUp)
+                            }
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
@@ -46,8 +50,8 @@ struct WatchHomeView: View {
                     .background(WatchCard())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text("Voice: \(call.engine.title)"))
-                .accessibilityValue(notSetUp ? Text("Not set up on your Hermes host") : Text(call.engine.detail))
+                .accessibilityLabel(Text("Voice: \(voiceTitle)"))
+                .accessibilityValue(call.usesHostDefault ? Text("") : notSetUp ? Text("Not set up on your Hermes host") : Text(call.engine.detail))
                 // Calls from Hermes ring the Watch only while its voice can
                 // start (WatchCallVoices).
                 if !WatchVoiceCall.callsWork {
@@ -147,13 +151,13 @@ struct WatchEnginePicker: View {
                             WatchEngineDetail(engine: engine, notSetUp: link.phoneContext?.notSetUp(engine.callVoice) == true)
                         }
                         Spacer(minLength: 0)
-                        if engine == call.engine {
+                        if !call.usesHostDefault && engine == call.engine {
                             Image(systemName: "checkmark")
                                 .foregroundStyle(accent)
                         }
                     }
                 }
-                .accessibilityAddTraits(engine == call.engine ? .isSelected : [])
+                .accessibilityAddTraits(!call.usesHostDefault && engine == call.engine ? .isSelected : [])
             }
             Section {
                 Text("Your iPhone sets up each call with your Hermes profile's memory, persona and voice settings. Calls are saved to your iPhone's voice history.")
