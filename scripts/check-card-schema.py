@@ -17,12 +17,14 @@ warns and passes, so an outage doesn't block every PR.
 import argparse
 import http.client
 import os
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 
-PLUGIN_RAW = "https://raw.githubusercontent.com/kaishi00/hermes-conduit-notifier/main/"
+UPSTREAM_PLUGIN_RAW = "https://raw.githubusercontent.com/kaishi00/hermes-conduit-notifier/main/"
+FORK_PLUGIN_RAW = "https://raw.githubusercontent.com/randmars/hermes-conduit-notifier/main/"
 # Conduit's copy -> the plugin's file.
 COPIES = {
     os.path.join("Conduit", "Cards", "card-schema.json"): "cards/card-schema.json",
@@ -33,6 +35,17 @@ UNREACHABLE = (OSError, http.client.HTTPException)
 
 class Missing(Exception):
     """The file isn't on the plugin's main."""
+
+
+def plugin_raw(repo_root):
+    """Use the matching notifier fork for randmars/conduit; upstream otherwise."""
+    try:
+        remote = subprocess.check_output(
+            ["git", "-C", repo_root, "remote", "get-url", "origin"], text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        remote = ""
+    return FORK_PLUGIN_RAW if remote.endswith("randmars/hermes-conduit.git") else UPSTREAM_PLUGIN_RAW
 
 
 def fetch(url, attempts=3):
@@ -67,6 +80,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     failed = False
+    raw = plugin_raw(args.repo_root)
     for name, plugin_path in COPIES.items():
         with open(os.path.join(args.repo_root, name), "rb") as fh:
             local = fh.read()
@@ -75,7 +89,7 @@ def main(argv=None):
                 with open(os.path.join(args.plugin_root, plugin_path), "rb") as fh:
                     plugin = fh.read()
             else:
-                plugin = fetch(PLUGIN_RAW + plugin_path)
+                plugin = fetch(raw + plugin_path)
         except (Missing, FileNotFoundError):
             print(f"::error file={name}::{plugin_path} isn't on hermes-conduit-notifier main yet; "
                   "merge the plugin's change first.")
