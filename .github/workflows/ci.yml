@@ -88,7 +88,7 @@ jobs:
     # the Linux checks run in the self-test job, beside the build (Eric,
     # 2026-11-02).
     name: Plan
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -262,7 +262,7 @@ jobs:
     # No `needs`: the Linux checks and the CI tooling suites don't depend on
     # this run's selection, so they start immediately and run CONCURRENTLY
     # with the macOS build instead of serially delaying it.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     # About two minutes in all; 10 leaves room for a slow runner.
     timeout-minutes: 10
     steps:
@@ -730,7 +730,7 @@ jobs:
     name: CI Gate
     needs: [plan, smoke, self-test]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7

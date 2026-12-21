@@ -363,7 +363,7 @@ jobs:
     # one only commits the files they uploaded, in a git dir of its own.
     needs: [capture, watch]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     timeout-minutes: 10
     permissions:
       contents: write

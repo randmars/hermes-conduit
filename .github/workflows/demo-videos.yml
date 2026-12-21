@@ -251,7 +251,7 @@ jobs:
     # job, so nothing the capture job ran shares a runner with the write token.
     needs: [capture]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     timeout-minutes: 10
     permissions:
       contents: write
