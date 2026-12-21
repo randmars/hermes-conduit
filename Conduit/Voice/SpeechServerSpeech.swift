@@ -3,6 +3,7 @@
 //  Conduit
 //
 
+import CoreFoundation
 import Foundation
 import os
 
@@ -484,6 +485,9 @@ struct SpeechServerVoiceStatus: Equatable {
     /// Hermes didn't answer; `reason` says why. The fast model shown stays
     /// (#1533).
     var readFailed = false
+    /// Host setting `voice.local_live.default`: clients with no per-device
+    /// voice-mode choice start in Local Live. False from older plugins.
+    var defaultsToLocalLive = false
 
     static var pluginMissingReason: String {
         PluginUpdateAsk.text(AppLocalization.string("Update the Conduit plugin on your Hermes host to have your speech server speak the replies.", table: .voice))
@@ -532,6 +536,13 @@ struct SpeechServerVoiceStatus: Equatable {
         answersAlone = response["answers_alone"] as? Bool ?? false
         pluginMissing = false
         frontModel = (response["front_model"] as? [String: Any]).map(LocalLiveFrontModelStatus.init(response:))
+        defaultsToLocalLive = Self.serverDefault(response)
+    }
+
+    static func serverDefault(_ response: [String: Any]) -> Bool {
+        guard let value = response["default"] as? NSNumber,
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+        return value.boolValue
     }
 
     /// `baseURL` (the dashboard, maybe with a path prefix) joined with the

@@ -39,6 +39,7 @@ final class WatchLink: ObservableObject {
     /// message (nil if it couldn't be read); `failure` gets the send error.
     func send(
         _ message: WatchVoiceWire.Message,
+        hostDefaultID: UUID? = nil,
         reply: ((WatchVoiceWire.Message?) -> Void)? = nil,
         failure: ((Error) -> Void)? = nil
     ) {
@@ -47,7 +48,7 @@ final class WatchLink: ObservableObject {
             failure?(WatchLinkError.notActivated)
             return
         }
-        let payload = WatchVoiceWire.encode(message)
+        let payload = WatchHostDefaultStart.encodeStart(message, reservation: hostDefaultID)
         if let reply {
             session.sendMessage(payload, replyHandler: { answer in
                 let decoded = WatchVoiceWire.decode(answer)
@@ -60,6 +61,17 @@ final class WatchLink: ObservableObject {
                 WatchVoiceMain.async { failure?(error) }
             })
         }
+    }
+
+    /// A live request, not WatchConnectivity's cached application context.
+    @discardableResult
+    func requestHostDefault(_ lookup: WatchHostDefaultStart, reply: @escaping ([String: Any]) -> Void) -> Bool {
+        let session = WCSession.default
+        guard session.activationState == .activated else { return false }
+        session.sendMessage(lookup.request, replyHandler: { result in
+            WatchVoiceMain.async { reply(result) }
+        }, errorHandler: { _ in }) // The call's bounded timer handles an unreachable phone.
+        return true
     }
 
     /// Queues a control message for whenever the iPhone app can take it,
@@ -81,6 +93,7 @@ final class WatchLink: ObservableObject {
         phoneContext = WatchPhoneContext.decode(session.receivedApplicationContext) ?? phoneContext
         HermesWatchCalls.keepMainProfileNames(phoneContext)
         HermesWatchCalls.keepRingtones(phoneContext)
+        WatchVoiceCall.shared.requestPendingHostDefault()
         WatchCallLog.shared.note("linkActivated", ["reachable": session.isReachable, "companionInstalled": session.isCompanionAppInstalled])
         // Lines that waited for the link, some from a previous run.
         WatchCallLog.shared.sendBatch()

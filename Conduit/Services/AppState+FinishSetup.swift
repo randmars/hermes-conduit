@@ -91,6 +91,14 @@ struct FinishSetupStatus: Equatable {
 extension AppState {
     static let finishSetupDashboardsKey = "conduit.finishSetup.dashboards"
 
+    func finishSetupStatus(notificationsEnabled: Bool, notificationAuthorization: UNAuthorizationStatus) -> FinishSetupStatus {
+        FinishSetupStatus(
+            plugin: FinishSetupStatus.plugin(notifierPlugin, updating: activeNotifierPluginUpdate.isInProgress),
+            notifications: FinishSetupStatus.notifications(enabled: notificationsEnabled, authorization: notificationAuthorization),
+            voiceReady: configuredPhoneVoiceUnavailableReason == nil
+        )
+    }
+
     /// The card shows while connected to a dashboard still finishing setup,
     /// never over a saved copy of the chats.
     var showsFinishSetup: Bool {
