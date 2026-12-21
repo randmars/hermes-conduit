@@ -45,7 +45,7 @@ def plugin_raw(repo_root):
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         remote = ""
-    return FORK_PLUGIN_RAW if remote.endswith("randmars/hermes-conduit.git") else UPSTREAM_PLUGIN_RAW
+    return FORK_PLUGIN_RAW if remote.removesuffix(".git").endswith("randmars/hermes-conduit") else UPSTREAM_PLUGIN_RAW
 
 
 def fetch(url, attempts=3):
