@@ -258,10 +258,14 @@ struct BotWorkItem: Identifiable, Equatable {
 
 /// How the user answers a question the bot asked them (work_propose): a
 /// yes or no, or one of its choices (plugin 0.189.0+), or Dismiss, which
-/// takes it off their list with no answer (plugin 0.195.0+, issue 3105).
+/// takes it off their list with no answer (plugin 0.195.0+, issue 3105),
+/// or a typed reply_text (exact words + the card's at; never an approval).
 enum BotQuestionAnswer: Equatable {
     case approve, decline, dismiss
     case choice(String)
+    /// Free-text beside the buttons. `text` is posted verbatim; `at` is the
+    /// card's creation stamp so a re-asked card is refused instead of answered.
+    case replyText(text: String, at: Date)
 
     /// The plugin's action for it, and its body.
     var action: String {
@@ -270,12 +274,16 @@ enum BotQuestionAnswer: Equatable {
         case .decline: return "decline"
         case .dismiss: return "dismiss"
         case .choice: return "answer"
+        case .replyText: return "reply_text"
         }
     }
 
     var body: [String: Any] {
-        if case .choice(let choice) = self { return ["choice": choice] }
-        return [:]
+        switch self {
+        case .choice(let choice): return ["choice": choice]
+        case .replyText(let text, let at): return ["text": text, "at": at.timeIntervalSince1970]
+        default: return [:]
+        }
     }
 }
 
@@ -339,6 +347,9 @@ struct BotWorkCoordination: Equatable {
         /// An open question the user can take off their list with no answer
         /// (plugin 0.195.0+ lists "dismiss" among its actions, issue 3105).
         private(set) var canDismiss: Bool
+        /// An open question that lists `reply_text`: a typed reply beside its
+        /// buttons, posted as free text (never approve/decline from the words).
+        private(set) var canReplyText: Bool
         /// A question's options, the one the bot recommends, and whether it
         /// goes ahead with that until the user answers (plugin 0.189.0+).
         /// No choices: a yes or no.
@@ -381,6 +392,7 @@ struct BotWorkCoordination: Equatable {
                 ? actions.contains("approve") && actions.contains("decline")
                 : actions.contains("answer"))
             canDismiss = kind == .proposal && status == "open" && actions.contains("dismiss")
+            canReplyText = kind == .proposal && status == "open" && actions.contains("reply_text")
             why = (row["why"] as? [[String: Any]] ?? []).enumerated().compactMap { index, line in
                 guard let text = line["text"] as? String, !text.isEmpty,
                       let at = (line["at"] as? NSNumber)?.doubleValue else { return nil }
@@ -399,9 +411,13 @@ struct BotWorkCoordination: Equatable {
             case .choice(let choice):
                 copy.status = "answered"
                 copy.answer = choice
+            case .replyText(let text, _):
+                copy.status = "answered"
+                copy.answer = text
             }
             copy.canAnswer = false
             copy.canDismiss = false
+            copy.canReplyText = false
             return copy
         }
 

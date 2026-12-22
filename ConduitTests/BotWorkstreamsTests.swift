@@ -800,6 +800,53 @@ extension BotModeTests {
         XCTAssertTrue(BotQuestionAnswer.decline.body.isEmpty)
         // A plugin before 0.195.0 lists no dismiss: none is offered.
         XCTAssertFalse(question.canDismiss)
+        // reply_text is not on this fixture (old notifier / no chat stamp).
+        XCTAssertFalse(question.canReplyText)
+    }
+
+    func testAnOpenQuestionOffersTypedReplyWhenPluginListsReplyText() throws {
+        // reply_text beside buttons: free text + card at; never approve from the words.
+        var response = workResponse()
+        response["counts"] = ["working": 1, "needs_you": 1, "ready": 0, "waiting": 1, "questions": 2]
+        response["coordination"] = ["mode": "auto", "items": [
+            ["id": "P10", "kind": "proposal", "ref": "", "title": "", "at": 1_800_000_400.0,
+             "text": "Roll back the deploy?", "status": "open", "answer": "", "why": [],
+             "actions": ["answer", "reply_text", "dismiss"],
+             "choices": ["Roll back", "Keep diagnosing"], "recommended": "Roll back",
+             "going_ahead": true, "chat": "c1"],
+            ["id": "P11", "kind": "proposal", "ref": "W1", "title": "Login", "at": 1_800_000_500.0,
+             "text": "Stop W1?", "status": "open", "answer": "", "why": [],
+             "actions": ["approve", "decline", "reply_text"], "choices": []],
+            // Old notifier: buttons only, no typed reply.
+            ["id": "P12", "kind": "proposal", "ref": "W2", "title": "Deploy", "at": 1_800_000_600.0,
+             "text": "Ship it?", "status": "open", "answer": "", "why": [],
+             "actions": ["approve", "decline"], "choices": []],
+        ]]
+        let snapshot = try XCTUnwrap(BotWorkSnapshot(response: response, profile: "furina"))
+        let choices = try XCTUnwrap(snapshot.coordination?.items.first { $0.id == "P10" })
+        let yesNo = try XCTUnwrap(snapshot.coordination?.items.first { $0.id == "P11" })
+        let legacy = try XCTUnwrap(snapshot.coordination?.items.first { $0.id == "P12" })
+        XCTAssertTrue(choices.canReplyText)
+        XCTAssertTrue(choices.canAnswer)
+        XCTAssertTrue(choices.canDismiss)
+        XCTAssertTrue(yesNo.canReplyText)
+        XCTAssertTrue(yesNo.canAnswer)
+        XCTAssertFalse(legacy.canReplyText)
+        let at = Date(timeIntervalSince1970: 1_800_000_400.0)
+        let typed = BotQuestionAnswer.replyText(text: "  keep spaces  ", at: at)
+        XCTAssertEqual(typed.action, "reply_text")
+        let body = typed.body
+        XCTAssertEqual(body["text"] as? String, "  keep spaces  ")
+        XCTAssertEqual(body["at"] as? Double, 1_800_000_400.0)
+        // Words that look like approve still go as reply_text.
+        XCTAssertEqual(BotQuestionAnswer.replyText(text: "approved", at: at).action, "reply_text")
+        let answered = snapshot.answering("P10", with: typed)
+        let kept = try XCTUnwrap(answered.coordination?.items.first { $0.id == "P10" })
+        XCTAssertEqual(kept.status, "answered")
+        XCTAssertEqual(kept.answer, "  keep spaces  ")
+        XCTAssertFalse(kept.canReplyText)
+        XCTAssertFalse(kept.canAnswer)
+        XCTAssertEqual(answered.questionCount, 1)
     }
 
     func testAnOpenQuestionCanBeDismissedWithNoAnswer() throws {

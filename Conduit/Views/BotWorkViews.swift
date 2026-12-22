@@ -843,6 +843,19 @@ private struct BotWorkQuestionCard: View {
                 }
                 .disabled(isActing || !targetIsConnected)
             }
+            if question.canReplyText {
+                BotQuestionReplyField(question: question) { text in
+                    var sent = false
+                    await appState.runOnWorkDashboard(farDashboardID) {
+                        sent = await appState.answerBotQuestion(
+                            question, profile: profile,
+                            with: .replyText(text: text, at: question.at)
+                        )
+                    }
+                    return sent
+                }
+                .disabled(isActing || !targetIsConnected)
+            }
             if question.canDismiss {
                 BotQuestionDismissButton {
                     Task {
@@ -883,6 +896,55 @@ struct BotQuestionDismissButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint(Text(AppLocalization.string("Takes it off your list without answering", table: .bots)))
+    }
+}
+
+/// Typed reply beside a question's buttons when the plugin lists `reply_text`.
+/// Posts exact words + the card's `at` (never coerced to approve/decline).
+/// Keeps the draft when the send fails; clears only after a successful post.
+struct BotQuestionReplyField: View {
+    let question: BotWorkCoordination.Item
+    /// Returns true when the plugin kept the reply.
+    let send: (String) async -> Bool
+    @State private var draft = ""
+    @State private var sending = false
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(AppLocalization.string("Answer in your own words."), text: $draft, axis: .vertical)
+                .scaledFont(.body)
+                .lineLimit(2...6)
+                .padding(.vertical, 6)
+                .disabled(sending)
+            Button {
+                // Empty-check uses trim; the body keeps the exact draft (whitespace preserved).
+                let text = draft
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !sending else { return }
+                Haptics.light()
+                sending = true
+                Task {
+                    let ok = await send(text)
+                    if ok { draft = "" }
+                    sending = false
+                }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.black.opacity(0.85))
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Color.conduitAccent))
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 4)
+            .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel(AppLocalization.string("Send"))
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+        .accessibilityIdentifier("botWork.question.reply.\(question.id)")
     }
 }
 

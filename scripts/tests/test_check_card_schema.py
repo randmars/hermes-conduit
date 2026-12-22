@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from _util import SCRIPTS_DIR, load_module
 
@@ -27,6 +28,11 @@ class CheckCardSchemaTests(unittest.TestCase):
             with open(os.path.join(ROOT, name), "rb") as fh:
                 files[plugin_path] = fh.read()
         return files
+
+    @mock.patch.object(check.subprocess, "check_output")
+    def test_matching_randmars_origin_uses_fork(self, check_output):
+        check_output.return_value = "https://github.com/randmars/hermes-conduit\n"
+        self.assertEqual(check.plugin_raw("."), check.FORK_PLUGIN_RAW)
 
     def test_identical_copies_pass(self):
         self.assertEqual(self.run_check(self.copies()), 0)

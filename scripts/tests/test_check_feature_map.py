@@ -54,6 +54,16 @@ class CheckFeatureMapTests(unittest.TestCase):
                                    "--desktop-root", desktop, *extra])
             return code, out.getvalue()
 
+    @mock.patch.object(check.subprocess, "check_output")
+    def test_randmars_origin_selects_randmars_siblings(self, check_output):
+        check_output.return_value = "https://github.com/randmars/hermes-conduit\n"
+        self.assertEqual(check.sibling_owner("."), check.RAND_OWNER)
+
+    @mock.patch.object(check.subprocess, "check_output")
+    def test_other_origin_selects_upstream_siblings(self, check_output):
+        check_output.return_value = "https://github.com/kaishi00/hermes-conduit\n"
+        self.assertEqual(check.sibling_owner("."), check.UPSTREAM_OWNER)
+
     def test_the_shipped_map_passes(self):
         with open(os.path.join(ROOT, check.MAP), encoding="utf-8") as fh:
             text = fh.read()
