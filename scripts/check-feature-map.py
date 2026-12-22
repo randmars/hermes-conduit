@@ -39,6 +39,7 @@ import argparse
 import http.client
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -53,7 +54,9 @@ SIBLING_REPOS = {
     NOTIFIER_PREFIX: "hermes-conduit-notifier",
     DESKTOP_PREFIX: "hermes-conduit-desktop",
 }
-RAW = "https://raw.githubusercontent.com/kaishi00/{repo}/main/"
+RAW = "https://raw.githubusercontent.com/{owner}/{repo}/main/"
+UPSTREAM_OWNER = "kaishi00"
+RAND_OWNER = "randmars"
 UNREACHABLE = (OSError, http.client.HTTPException)
 
 CODE_SPAN = re.compile(r"`([^`\n]+)`")
@@ -225,9 +228,19 @@ def unchecked_edits(base_text, text, pr, main_text=None, main_base_text=None):
     return problems
 
 
-def on_main(repo, path, attempts=3):
+def sibling_owner(repo_root):
+    try:
+        remote = subprocess.check_output(
+            ["git", "-C", repo_root, "remote", "get-url", "origin"], text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        remote = ""
+    return RAND_OWNER if remote.removesuffix(".git").endswith("randmars/hermes-conduit") else UPSTREAM_OWNER
+
+
+def on_main(owner, repo, path, attempts=3):
     """Whether this sibling repo's main has this file."""
-    request = urllib.request.Request(RAW.format(repo=repo) + urllib.parse.quote(path),
+    request = urllib.request.Request(RAW.format(owner=owner, repo=repo) + urllib.parse.quote(path),
                                      method="HEAD")
     for attempt in range(attempts):
         try:
@@ -309,6 +322,7 @@ def main(argv=None):
                                      "that code lives now."))
 
     roots = {NOTIFIER_PREFIX: args.notifier_root, DESKTOP_PREFIX: args.desktop_root}
+    owner = sibling_owner(args.repo_root)
     for prefix, repo in SIBLING_REPOS.items():
         for path, number in sibling[prefix].items():
             if not path or path.endswith("/"):
@@ -319,7 +333,7 @@ def main(argv=None):
                 there = os.path.isfile(os.path.join(roots[prefix], path))
             else:
                 try:
-                    there = on_main(repo, path)
+                    there = on_main(owner, repo, path)
                 except Unreachable as error:
                     print(f"::warning::Couldn't check {repo} on GitHub ({error}); "
                           "its paths in the feature map weren't checked.")
